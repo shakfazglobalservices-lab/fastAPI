@@ -32,7 +32,17 @@ class PushResponse(BaseModel):
 def _database_url() -> str:
     # The backend may use a separate deployment secret without putting it in
     # the desktop client's environment. DATABASE_URL is read at server start.
-    return os.getenv("SYNC_DATABASE_URL") or settings.get_sqlalchemy_url()
+    url = os.getenv("SYNC_DATABASE_URL") or settings.get_sqlalchemy_url()
+    # Supabase supplies URLs beginning with postgresql://. This project ships
+    # psycopg2-binary, so make the driver explicit instead of allowing
+    # SQLAlchemy to select the uninstalled psycopg v3 driver.
+    if url.startswith("postgresql+psycopg://"):
+        url = "postgresql+psycopg2://" + url[len("postgresql+psycopg://"):]
+    elif url.startswith("postgres://"):
+        url = "postgresql+psycopg2://" + url[len("postgres://"):]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+psycopg2://" + url[len("postgresql://"):]
+    return url
 
 
 engine = create_engine(_database_url(), pool_pre_ping=True)
