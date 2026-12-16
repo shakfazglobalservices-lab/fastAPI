@@ -8,6 +8,7 @@ Provides typed configuration objects using Pydantic.
 import os
 from pathlib import Path
 from typing import Optional
+from uuid import uuid4
 
 from pydantic_settings import BaseSettings
 from pydantic import Field
@@ -110,6 +111,30 @@ class Settings(BaseSettings):
         temp_dir = self.get_base_dir() / self.temp_dir
         temp_dir.mkdir(exist_ok=True)
         return temp_dir
+
+    def get_device_id(self) -> str:
+        """Return a stable per-installation device ID, generating it once."""
+        if self.device_id and self.device_id.strip():
+            return self.device_id.strip()
+
+        # Keep the ID outside the project directory so every installed copy
+        # on a computer shares the same identity without committing it to Git.
+        if os.name == "nt":
+            root = Path(os.getenv("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        elif os.name == "posix":
+            root = Path(os.getenv("XDG_STATE_HOME") or (Path.home() / ".local" / "state"))
+        else:
+            root = Path.home() / ".shakfaz-store"
+        identity_dir = root / "ShakfazStore"
+        identity_dir.mkdir(parents=True, exist_ok=True)
+        identity_file = identity_dir / "device_id"
+        if identity_file.exists():
+            value = identity_file.read_text(encoding="utf-8").strip()
+            if value:
+                return value
+        value = str(uuid4())
+        identity_file.write_text(value, encoding="utf-8")
+        return value
 
     @property
     def is_sqlite(self) -> bool:

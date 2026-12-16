@@ -18,6 +18,7 @@ from app.core.exceptions import (
 )
 from app.database.repositories.repository_factory import RepositoryFactory
 from app.services.sync_service import SyncService
+from app.services.sync_payload import queue_model
 from app.database.models.product import (
     Product, Category, Unit, ProductUnit, ProductPrice, OpeningStock
 )
@@ -79,6 +80,8 @@ class ProductService:
                 description=description
             )
             self.repos.commit()
+            queue_model(self.session, "product", product)
+            self.repos.commit()
             logger.info(f"Registered product: {sku}")
             return product
         except Exception as e:
@@ -127,6 +130,8 @@ class ProductService:
             if is_active is not None:
                 product.is_active = is_active
             
+            self.repos.commit()
+            queue_model(self.session, "product", product)
             self.repos.commit()
             logger.info(f"Updated product: {product.sku}")
             return product
@@ -177,6 +182,8 @@ class ProductService:
                 is_enabled=is_enabled,
                 display_order=display_order
             )
+            self.repos.commit()
+            queue_model(self.session, "product_unit", product_unit)
             self.repos.commit()
             logger.info(f"Added unit to product {product_id}")
             return product_unit
@@ -238,6 +245,8 @@ class ProductService:
                     "selling_price": str(price.selling_price),
                     "minimum_price": str(price.minimum_price) if price.minimum_price is not None else None,
                     "effective_from": price.effective_from.isoformat() if price.effective_from else None,
+                    "created_at": price.created_at.isoformat() if price.created_at else None,
+                    "created_by": str(getattr(price, "created_by", None)) if getattr(price, "created_by", None) else None,
                     "is_active": price.is_active,
                 },
             )
@@ -288,6 +297,8 @@ class ProductService:
                 cost_per_base_unit=cost_per_base_unit,
                 notes=notes
             )
+            self.repos.commit()
+            queue_model(self.session, "opening_stock", opening_stock)
             self.repos.commit()
             logger.info(f"Recorded opening stock for product {product_id}")
             return opening_stock
@@ -390,6 +401,8 @@ class ProductService:
         try:
             category = self.repos.category.create(name, description)
             self.repos.commit()
+            queue_model(self.session, "category", category)
+            self.repos.commit()
             logger.info(f"Created category: {name}")
             return category
         except Exception as e:
@@ -417,6 +430,8 @@ class ProductService:
         """Create a new unit."""
         try:
             unit = self.repos.unit.create(name, code, unit_type, description)
+            self.repos.commit()
+            queue_model(self.session, "unit", unit)
             self.repos.commit()
             logger.info(f"Created unit: {code}")
             return unit

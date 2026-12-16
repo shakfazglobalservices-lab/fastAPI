@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import RecordNotFound, ValidationError
 from app.core.security import PasscodeValidator
 from app.database.models.auth import Role, User
+from app.services.sync_payload import queue_model
 
 
 class UserManagementService:
@@ -29,6 +30,8 @@ class UserManagementService:
         user = User(username=username.strip(), email=email.strip() or None, passcode=PasscodeValidator.hash_passcode(passcode.strip()), role_id=role.id, is_active=True)
         self.session.add(user)
         self.session.commit()
+        queue_model(self.session, "user", user)
+        self.session.commit()
         return user
 
     def set_active(self, user_id: UUID, active: bool) -> User:
@@ -36,5 +39,7 @@ class UserManagementService:
         if user is None:
             raise RecordNotFound(f"User not found: {user_id}")
         user.is_active = active
+        self.session.commit()
+        queue_model(self.session, "user", user)
         self.session.commit()
         return user

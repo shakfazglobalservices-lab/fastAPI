@@ -27,9 +27,11 @@ class HttpSyncTransport:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.timeout = timeout
+        self.device_id = settings.get_device_id()
 
     def push(self, operation: Dict[str, Any]) -> Dict[str, Any]:
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        headers["X-Device-Id"] = self.device_id
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         try:
@@ -51,6 +53,7 @@ class HttpSyncTransport:
 
     def pull(self, cursor: Optional[str], limit: int = 100) -> Dict[str, Any]:
         headers = {"Accept": "application/json"}
+        headers["X-Device-Id"] = self.device_id
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         try:
@@ -76,7 +79,7 @@ class SyncService:
         self.session = session
         if transport is not None:
             self.transport = transport
-        elif settings.enable_cloud_sync and settings.cloud_api_url:
+        elif settings.enable_cloud_sync and settings.cloud_api_url and settings.cloud_api_key:
             self.transport = HttpSyncTransport(settings.cloud_api_url, settings.cloud_api_key)
         else:
             self.transport = None

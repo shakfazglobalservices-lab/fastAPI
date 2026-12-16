@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.logger import get_logger
 from app.core.exceptions import ValidationError, RecordNotFound
 from app.database.repositories.repository_factory import RepositoryFactory
+from app.services.sync_payload import queue_model
 from app.database.models.inventory import Supplier
 
 logger = get_logger(__name__)
@@ -97,6 +98,8 @@ class SupplierService:
                 notes=notes,
                 created_by=created_by
             )
+            self.repos.commit()
+            queue_model(self.session, "supplier", supplier)
             self.repos.commit()
             logger.info(f"Created supplier: {name}")
             return supplier
@@ -205,6 +208,8 @@ class SupplierService:
             
             supplier = self.repos.supplier.update(supplier_id, **updates)
             self.repos.commit()
+            queue_model(self.session, "supplier", supplier)
+            self.repos.commit()
             logger.info(f"Updated supplier: {supplier_id}")
             return supplier
         except (ValidationError, RecordNotFound):
@@ -236,6 +241,8 @@ class SupplierService:
                 is_active=False,
                 updated_by=updated_by
             )
+            self.repos.commit()
+            queue_model(self.session, "supplier", supplier)
             self.repos.commit()
             logger.info(f"Deactivated supplier: {supplier_id}")
             return supplier

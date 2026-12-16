@@ -2,15 +2,26 @@
 
 import hmac
 import os
+from datetime import datetime
 from typing import Any, Dict, Optional
+from uuid import uuid5, NAMESPACE_URL
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from config import settings
-from backend.models import ServerBase, SyncEvent
+from backend.models import (
+    CloudInvoice,
+    CloudPayment,
+    CloudProductPrice,
+    CloudSalesOrder,
+    CloudSalesOrderItem,
+    CloudStockMovement,
+    ServerBase,
+    SyncEvent,
+)
 
 
 class PushRequest(BaseModel):
@@ -58,6 +69,217 @@ def authorize(authorization: Optional[str] = Header(default=None), x_sync_key: O
         raise HTTPException(status_code=401, detail="Invalid sync credentials")
 
 
+def _timestamp(value: Any, default: Optional[datetime] = None) -> datetime:
+    if not value:
+        return default or datetime.utcnow()
+    if isinstance(value, datetime):
+        return value
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00")).replace(tzinfo=None)
+
+
+def _deterministic_id(operation_key: str, suffix: str) -> str:
+    """Give child rows stable IDs so retries can never duplicate them."""
+    return str(uuid5(NAMESPACE_URL, f"shakfaz:{operation_key}:{suffix}"))
+
+
+def _apply_sales_order(session: Session, request: PushRequest, source_device: Optional[str]) -> None:
+    """Project one completed offline sale into the normalized cloud tables."""
+    payload = request.payload or {}
+    order_id = request.entity_id
+    order = session.get(CloudSalesOrder, order_id)
+    if order is None:
+        order = CloudSalesOrder(id=order_id)
+        session.add(order)
+
+    order.order_number = payload.get("order_number") or order.order_number or f"OFFLINE-{order_id[:8]}"
+    order.customer_id = payload.get("customer_id")
+    order.order_date = _timestamp(payload.get("order_date"), datetime.utcnow())
+    order.completed_at = _timestamp(payload.get("completed_at"), order.order_date)
+    order.subtotal = payload.get("subtotal", payload.get("total_amount", 0))
+    order.discount_amount = payload.get("discount_amount", 0)
+    order.tax_amount = payload.get("tax_amount", 0)
+    order.total_amount = payload.get("total_amount", 0)
+    order.payment_method = payload.get("payment_method")
+    order.amount_paid = payload.get("amount_paid", 0)
+    order.change_amount = payload.get("change_amount", 0)
+    order.status = payload.get("status", "completed")
+    order.created_by = payload.get("created_by")
+    order.notes = payload.get("notes")
+    order.source_device = source_device
+    order.synced_at = datetime.utcnow()
+    session.flush()
+
+    # A complete sale payload is a snapshot. Upserting by stable child ID also
+    # makes the endpoint safe when the same operation is replayed.
+    for index, item_data in enumerate(payload.get("items") or []):
+        item_id = item_data.get("id") or _deterministic_id(request.operation_key, f"item:{index}")
+        item = session.get(CloudSalesOrderItem, item_id)
+        if item is None:
+            item = CloudSalesOrderItem(id=item_id, sales_order_id=order_id)
+            session.add(item)
+        item.sales_order_id = order_id
+        item.product_id = item_data["product_id"]
+        item.product_unit_id = item_data.get("product_unit_id")
+        item.unit_id = item_data.get("unit_id") or item_data.get("product_unit_id")
+        item.quantity = item_data["quantity"]
+        item.base_quantity = item_data.get("base_quantity", item_data["quantity"])
+        item.unit_price = item_data["unit_price"]
+        item.unit_cost = item_data.get("unit_cost")
+        item.discount_percent = item_data.get("discount_percent", 0)
+        item.discount_amount = item_data.get("discount_amount", 0)
+        item.item_total = item_data["item_total"]
+        item.notes = item_data.get("notes")
+
+        movement = session.get(CloudStockMovement, _deterministic_id(request.operation_key, f"movement:{index}"))
+        if movement is None:
+            session.add(CloudStockMovement(
+                id=_deterministic_id(request.operation_key, f"movement:{index}"),
+                product_id=item.product_id,
+                movement_type="sale_out",
+                quantity_base_unit=-abs(float(item.base_quantity)),
+                unit_id=item.unit_id,
+                quantity_in_unit=-abs(float(item.quantity)),
+                reference_type="sales_order",
+                reference_id=order_id,
+                created_at=order.completed_at or datetime.utcnow(),
+                created_by=payload.get("created_by"),
+            ))
+
+    for index, payment_data in enumerate(payload.get("payments") or []):
+        payment_id = payment_data.get("id") or _deterministic_id(request.operation_key, f"payment:{index}")
+        payment = session.get(CloudPayment, payment_id)
+        if payment is None:
+            payment = CloudPayment(id=payment_id, sales_order_id=order_id)
+            session.add(payment)
+        payment.sales_order_id = order_id
+        payment.payment_method = payment_data["payment_method"]
+        payment.amount = payment_data["amount"]
+        payment.reference_number = payment_data.get("reference_number")
+        payment.status = payment_data.get("status", "completed")
+        payment.processed_at = _timestamp(payment_data.get("processed_at"), order.completed_at)
+        payment.created_by = payload.get("created_by")
+
+    invoice_data = payload.get("invoice") or {}
+    if invoice_data or payload.get("order_number"):
+        invoice_id = invoice_data.get("id") or _deterministic_id(request.operation_key, "invoice")
+        invoice = session.get(CloudInvoice, invoice_id)
+        if invoice is None:
+            invoice = CloudInvoice(id=invoice_id)
+            session.add(invoice)
+        invoice.invoice_number = invoice_data.get("invoice_number") or f"INV-{order.order_number}"
+        invoice.sales_order_id = order_id
+        invoice.customer_name = invoice_data.get("customer_name", "Walk-in Customer")
+        invoice.customer_email = invoice_data.get("customer_email")
+        invoice.customer_phone = invoice_data.get("customer_phone")
+        invoice.invoice_date = _timestamp(invoice_data.get("invoice_date"), order.completed_at)
+        invoice.status = invoice_data.get("status", "paid")
+        invoice.pdf_path = invoice_data.get("pdf_path")
+        invoice.created_by = payload.get("created_by")
+
+
+def _apply_product_price(session: Session, request: PushRequest) -> None:
+    payload = request.payload or {}
+    product_id = payload["product_id"]
+    product_unit_id = payload.get("product_unit_id")
+    # Preserve price history while ensuring the newly synced price is the one
+    # POS clients will select as active.
+    query = session.query(CloudProductPrice).filter(
+        CloudProductPrice.product_id == product_id,
+        CloudProductPrice.is_active.is_(True),
+    )
+    if product_unit_id is None:
+        query = query.filter(CloudProductPrice.product_unit_id.is_(None))
+    else:
+        query = query.filter(CloudProductPrice.product_unit_id == product_unit_id)
+    for previous in query.all():
+        previous.is_active = False
+        previous.effective_to = _timestamp(payload.get("effective_from"))
+
+    price = session.get(CloudProductPrice, request.entity_id)
+    if price is None:
+        price = CloudProductPrice(id=request.entity_id)
+        session.add(price)
+    price.product_id = product_id
+    price.product_unit_id = product_unit_id
+    price.selling_price = payload["selling_price"]
+    price.minimum_price = payload.get("minimum_price")
+    price.effective_from = _timestamp(payload.get("effective_from"))
+    price.effective_to = None
+    price.is_active = bool(payload.get("is_active", True))
+    price.created_at = _timestamp(payload.get("created_at"))
+    price.created_by = payload.get("created_by")
+
+
+# Master/operational rows use a deliberately small whitelist. This prevents a
+# client from turning the sync API into arbitrary SQL while allowing the same
+# endpoint to carry all offline-created records.
+_SYNC_TABLES = {
+    "category": ("categories", {"id", "name", "description", "is_active"}),
+    "unit": ("units", {"id", "name", "code", "unit_type", "description", "is_active"}),
+    "product": ("products", {"id", "name", "description", "sku", "barcode", "category_id", "base_unit_id", "supplier_id", "reorder_level", "reorder_quantity", "is_active", "created_at", "updated_at", "created_by", "updated_by"}),
+    "product_unit": ("product_units", {"id", "product_id", "unit_id", "conversion_ratio", "is_enabled", "display_order", "created_at"}),
+    "opening_stock": ("opening_stock", {"id", "product_id", "quantity_base_unit", "cost_per_base_unit", "total_value", "notes", "created_at", "created_by"}),
+    "supplier": ("suppliers", {"id", "name", "contact_person", "email", "phone", "address", "city", "state", "country", "postal_code", "payment_terms", "tax_id", "website", "notes", "is_active", "created_at", "updated_at", "created_by", "updated_by"}),
+    "customer": ("customers", {"id", "name", "email", "phone", "address", "city", "state", "credit_limit", "credit_used", "is_active", "created_by", "updated_by"}),
+    "stock_movement": ("stock_movements", {"id", "product_id", "movement_type", "quantity_base_unit", "unit_id", "quantity_in_unit", "reference_type", "reference_id", "notes", "created_at", "created_by"}),
+    "stock_adjustment": ("stock_adjustments", {"id", "product_id", "adjustment_type", "quantity_before", "quantity_adjusted", "quantity_after", "reason", "notes", "created_at", "created_by", "approved_at", "approved_by"}),
+    "expense_category": ("expense_categories", {"id", "name", "description", "is_active", "created_at"}),
+    "expense": ("expenses", {"id", "category_id", "amount", "description", "vendor", "payment_method", "expense_date", "status", "created_by", "approved_by", "approved_at"}),
+    "liability": ("other_liabilities", {"id", "liability_type", "description", "amount", "amount_paid", "due_date", "status", "created_by", "approved_by", "approved_at"}),
+    "role": ("role", {"id", "name", "description", "is_active"}),
+    "user": ("user", {"id", "username", "email", "password_hash", "passcode_hash", "passcode", "first_name", "last_name", "phone", "role_id", "is_active", "created_at", "updated_at"}),
+}
+
+
+def _apply_generic_record(session: Session, request: PushRequest) -> None:
+    table, allowed = _SYNC_TABLES[request.entity_type]
+    values = {key: value for key, value in (request.payload or {}).items() if key in allowed and value is not None}
+    values["id"] = request.entity_id
+    if not values:
+        return
+    columns = list(values)
+    quoted_table = '"user"' if table == "user" else f'public."{table}"'
+    names = ", ".join(f'"{column}"' for column in columns)
+    binds = ", ".join(f':{column}' for column in columns)
+    updates = ", ".join(f'"{column}" = EXCLUDED."{column}"' for column in columns if column != "id")
+    sql = f'INSERT INTO {quoted_table} ({names}) VALUES ({binds}) ON CONFLICT ("id") DO UPDATE SET {updates or "id = EXCLUDED.id"}'
+    session.execute(text(sql), values)
+
+
+@app.on_event("startup")
+def backfill_existing_sync_events() -> None:
+    """Project events recorded by the first sync implementation.
+
+    This makes deployment upgrade-safe: events already present in Supabase
+    are not lost merely because the normalized tables were added later.
+    """
+    session: Session = SessionLocal()
+    try:
+        events = session.query(SyncEvent).order_by(SyncEvent.event_id.asc()).all()
+        for event in events:
+            try:
+                request = PushRequest(
+                    operation_key=event.operation_key,
+                    entity_type=event.entity_type,
+                    entity_id=event.entity_id,
+                    operation=event.operation,
+                    payload=event.payload or {},
+                )
+                if event.entity_type == "sales_order" and event.operation in {"upsert", "create"}:
+                    _apply_sales_order(session, request, event.source_device)
+                elif event.entity_type == "product_price" and event.operation in {"upsert", "create"}:
+                    _apply_product_price(session, request)
+                elif event.entity_type in _SYNC_TABLES and event.operation in {"upsert", "create"}:
+                    _apply_generic_record(session, request)
+                session.commit()
+            except Exception:
+                # One malformed legacy event must not prevent the API from
+                # starting or block valid events from being projected.
+                session.rollback()
+    finally:
+        session.close()
+
+
 @app.get("/health")
 def health() -> Dict[str, str]:
     return {"status": "ok", "service": "shakfaz-sync"}
@@ -71,6 +293,16 @@ def push(request: PushRequest, x_device_id: Optional[str] = Header(default=None)
         if existing:
             if existing.payload != request.payload:
                 raise HTTPException(status_code=409, detail="Operation key already contains a different payload")
+            # A previous server version may have stored the event before the
+            # business projection was deployed. Replaying the same idempotent
+            # request safely backfills the missing domain rows.
+            if request.entity_type == "sales_order" and request.operation in {"upsert", "create"}:
+                _apply_sales_order(session, request, x_device_id or existing.source_device)
+            elif request.entity_type == "product_price" and request.operation in {"upsert", "create"}:
+                _apply_product_price(session, request)
+            elif request.entity_type in _SYNC_TABLES and request.operation in {"upsert", "create"}:
+                _apply_generic_record(session, request)
+            session.commit()
             return PushResponse(
                 acknowledged=True,
                 operation_key=existing.operation_key,
@@ -86,6 +318,12 @@ def push(request: PushRequest, x_device_id: Optional[str] = Header(default=None)
             source_device=x_device_id,
         )
         session.add(event)
+        if request.entity_type == "sales_order" and request.operation in {"upsert", "create"}:
+            _apply_sales_order(session, request, x_device_id)
+        elif request.entity_type == "product_price" and request.operation in {"upsert", "create"}:
+            _apply_product_price(session, request)
+        elif request.entity_type in _SYNC_TABLES and request.operation in {"upsert", "create"}:
+            _apply_generic_record(session, request)
         session.commit()
         session.refresh(event)
         return PushResponse(acknowledged=True, operation_key=event.operation_key, version=str(event.event_id), cursor=str(event.event_id))

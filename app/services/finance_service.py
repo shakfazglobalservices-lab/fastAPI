@@ -14,6 +14,7 @@ from app.database.models.financial import (
 )
 from app.database.models.inventory import Supplier
 from app.database.models.sales import Customer
+from app.services.sync_payload import queue_model
 
 
 def money(value) -> Decimal:
@@ -35,6 +36,8 @@ class FinanceService:
         customer = Customer(name=name.strip(), credit_limit=limit, credit_used=Decimal("0"), created_by=created_by, **fields)
         self.session.add(customer)
         self.session.commit()
+        queue_model(self.session, "customer", customer)
+        self.session.commit()
         return customer
 
     def update_customer(self, customer_id: UUID, **fields) -> Customer:
@@ -50,6 +53,8 @@ class FinanceService:
         for key, value in fields.items():
             if hasattr(customer, key):
                 setattr(customer, key, value.strip() if isinstance(value, str) and key == "name" else value)
+        self.session.commit()
+        queue_model(self.session, "customer", customer)
         self.session.commit()
         return customer
 
@@ -85,6 +90,8 @@ class FinanceService:
         category = ExpenseCategory(name=name.strip(), description=description)
         self.session.add(category)
         self.session.commit()
+        queue_model(self.session, "expense_category", category)
+        self.session.commit()
         return category
 
     def record_expense(self, category_id: UUID, amount: Decimal, description: str, created_by: UUID, vendor: Optional[str] = None, payment_method: str = "cash") -> Expense:
@@ -97,6 +104,8 @@ class FinanceService:
         expense = Expense(category_id=category_id, amount=amount, description=description.strip(), vendor=vendor, payment_method=payment_method, status=FinancialRecordStatus.PAID, created_by=created_by)
         self.session.add(expense)
         self.session.commit()
+        queue_model(self.session, "expense", expense)
+        self.session.commit()
         return expense
 
     def create_liability(self, liability_type: str, description: str, amount: Decimal, created_by: UUID, due_date: Optional[datetime] = None) -> OtherLiability:
@@ -105,6 +114,8 @@ class FinanceService:
             raise ValidationError("Liability type, description, and amount are required")
         liability = OtherLiability(liability_type=liability_type.strip(), description=description.strip(), amount=amount, balance=amount, due_date=due_date, created_by=created_by)
         self.session.add(liability)
+        self.session.commit()
+        queue_model(self.session, "liability", liability)
         self.session.commit()
         return liability
 

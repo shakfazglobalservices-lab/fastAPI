@@ -19,6 +19,7 @@ from app.database.models.inventory import (
 )
 from app.database.models.product import Product
 from app.database.models.product import OpeningStock
+from app.services.sync_payload import queue_model
 
 logger = get_logger(__name__)
 
@@ -200,6 +201,8 @@ class InventoryService:
                 created_by=created_by
             )
             self.repos.commit()
+            queue_model(self.session, "stock_movement", movement)
+            self.repos.commit()
             logger.info(f"Recorded opening stock: {product_id} - {quantity}")
             return movement
         except (ValidationError, RecordNotFound):
@@ -249,6 +252,8 @@ class InventoryService:
                 notes=notes,
                 created_by=created_by
             )
+            self.repos.commit()
+            queue_model(self.session, "stock_movement", movement)
             self.repos.commit()
             logger.info(f"Recorded purchase: {product_id} - {quantity}")
             return movement
@@ -304,6 +309,8 @@ class InventoryService:
                 created_by=created_by
             )
             self.repos.commit()
+            queue_model(self.session, "stock_movement", movement)
+            self.repos.commit()
             logger.info(f"Recorded sale: {product_id} - {quantity}")
             return movement
         except (ValidationError, RecordNotFound):
@@ -349,6 +356,8 @@ class InventoryService:
                 notes=reason,
                 created_by=created_by
             )
+            self.repos.commit()
+            queue_model(self.session, "stock_movement", movement)
             self.repos.commit()
             logger.info(f"Recorded return: {product_id} - {quantity}")
             return movement
@@ -433,6 +442,8 @@ class InventoryService:
                 notes=notes,
                 created_by=created_by
             )
+            self.repos.commit()
+            queue_model(self.session, "stock_adjustment", adjustment)
             self.repos.commit()
             logger.info(f"Created adjustment: {product_id} - {quantity_adjusted}")
             return adjustment

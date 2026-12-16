@@ -407,22 +407,52 @@ class SalesService:
             operation_key=f"sales_order:{order.id}:completed",
             payload={
                 "order_number": order.order_number,
+                "order_date": order.order_date.isoformat() if order.order_date else None,
+                "customer_id": str(order.customer_id) if order.customer_id else None,
+                "created_by": str(created_by),
                 "status": order.status.value,
+                "subtotal": str(order.subtotal),
+                "discount_amount": str(order.discount_amount),
+                "tax_amount": str(order.tax_amount),
                 "total_amount": str(order.total_amount),
                 "amount_paid": str(order.amount_paid),
+                "change_amount": str(order.change_amount),
                 "payment_method": order.payment_method.value if order.payment_method else None,
                 "completed_at": order.completed_at.isoformat() if order.completed_at else None,
                 "items": [
                     {
+                        "id": str(item.id),
                         "product_id": str(item.product_id),
                         "product_unit_id": str(item.product_unit_id),
+                        "unit_id": str(item.unit_id),
                         "quantity": str(item.quantity),
                         "base_quantity": str(item.base_quantity),
                         "unit_price": str(item.unit_price),
+                        "unit_cost": str(item.unit_cost) if item.unit_cost is not None else None,
+                        "discount_percent": str(item.discount_percent),
+                        "discount_amount": str(item.discount_amount),
                         "item_total": str(item.item_total),
                     }
                     for item in items
                 ],
+                "payments": [
+                    {
+                        "id": str(payment.id),
+                        "payment_method": payment.payment_method.value,
+                        "amount": str(payment.amount),
+                        "reference_number": payment.reference_number,
+                        "status": payment.status.value,
+                        "processed_at": payment.processed_at.isoformat() if payment.processed_at else None,
+                    }
+                    for payment in order.payments
+                ],
+                "invoice": {
+                    "invoice_number": f"INV-{order.order_number}",
+                    "customer_name": customer_name,
+                    "customer_email": order.customer.email if order.customer else None,
+                    "customer_phone": order.customer.phone if order.customer else None,
+                    "status": InvoiceStatus.PAID.value if amount_paid >= total else InvoiceStatus.ISSUED.value,
+                },
             },
         )
         self.session.commit()
