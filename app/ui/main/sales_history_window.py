@@ -5,14 +5,16 @@ from pathlib import Path
 
 from PySide6.QtWidgets import (
     QAbstractItemView, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QProgressDialog,
 )
+from PySide6.QtCore import QThread
 
 from app.database.connection import get_session
 from app.database.models.sales import SalesOrder, SalesOrderStatus
 from app.services.invoice_service import InvoiceService
 from app.services.sales_service import money
 from app.services.sync_service import SyncService
+from app.ui.components.sync_worker import SyncWorker
 
 
 class SalesHistoryWindow(QMainWindow):
@@ -26,6 +28,9 @@ class SalesHistoryWindow(QMainWindow):
         self.invoice_service = InvoiceService(self.session)
         self.sync_service = SyncService(self.session)
         self._sync_status = QLabel("Sync ready")
+        self._sync_thread = None
+        self._sync_worker = None
+        self._sync_dialog = None
         self._setup_ui()
         self._load_sales()
 
@@ -45,6 +50,7 @@ class SalesHistoryWindow(QMainWindow):
         header.addWidget(refresh)
         sync = QPushButton("Sync now")
         sync.clicked.connect(self._sync_now)
+        self._sync_button = sync
         header.addWidget(sync)
         header.addWidget(self._sync_status)
         layout.addLayout(header)
@@ -95,18 +101,55 @@ class SalesHistoryWindow(QMainWindow):
         self.table.resizeColumnsToContents()
 
     def _sync_now(self) -> None:
-        try:
-            result = self.sync_service.sync()
-            if result.get("status") == "disabled":
-                self._sync_status.setText("Cloud sync disabled — local data is safe")
-            else:
-                self._sync_status.setText(
-                    f"Synced: {result.get('sent', 0)} sent, {result.get('pull_received', 0)} received"
-                )
-            self.session.expire_all()
-            self._load_sales()
-        except Exception as error:
-            self._sync_status.setText(f"Sync failed: {error}")
+        if self._sync_thread is not None:
+            return
+        self._sync_button.setEnabled(False)
+        self._sync_status.setText("Syncing local records…")
+        self._sync_dialog = QProgressDialog("Syncing local records with the cloud…", "", 0, 0, self)
+        self._sync_dialog.setWindowTitle("Cloud synchronization")
+        self._sync_dialog.setCancelButton(None)
+        self._sync_dialog.setMinimumDuration(0)
+        self._sync_dialog.show()
+        self._sync_thread = QThread(self)
+        self._sync_worker = SyncWorker()
+        self._sync_worker.moveToThread(self._sync_thread)
+        self._sync_thread.started.connect(self._sync_worker.run)
+        self._sync_worker.finished.connect(self._sync_succeeded)
+        self._sync_worker.failed.connect(self._sync_failed)
+        self._sync_worker.finished.connect(self._sync_thread.quit)
+        self._sync_worker.failed.connect(self._sync_thread.quit)
+        self._sync_worker.finished.connect(self._sync_worker.deleteLater)
+        self._sync_worker.failed.connect(self._sync_worker.deleteLater)
+        self._sync_thread.finished.connect(self._sync_thread_finished)
+        self._sync_thread.finished.connect(self._sync_thread.deleteLater)
+        self._sync_thread.start()
+
+    def _sync_succeeded(self, result: dict) -> None:
+        if result.get("status") == "disabled":
+            message = "Cloud sync disabled — local data is safe"
+        else:
+            message = (
+                f"Sync complete: {result.get('sent', 0)} sent, "
+                f"{result.get('failed', 0)} failed, "
+                f"{result.get('pull_received', 0)} received"
+            )
+        self._sync_status.setText(message)
+        if self._sync_dialog:
+            self._sync_dialog.setLabelText(message)
+            self._sync_dialog.close()
+        self.session.expire_all()
+        self._load_sales()
+
+    def _sync_failed(self, error: str) -> None:
+        self._sync_status.setText(f"Sync failed: {error}")
+        if self._sync_dialog:
+            self._sync_dialog.setLabelText(f"Sync failed: {error}")
+            self._sync_dialog.close()
+
+    def _sync_thread_finished(self) -> None:
+        self._sync_thread = None
+        self._sync_worker = None
+        self._sync_button.setEnabled(True)
 
     def _selected_order(self):
         row = self.table.currentRow()

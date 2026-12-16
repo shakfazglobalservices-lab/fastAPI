@@ -23,7 +23,7 @@ class SyncTransport(Protocol):
 class HttpSyncTransport:
     """Small authenticated HTTP transport for the Phase 7 backend contract."""
 
-    def __init__(self, base_url: str, api_key: Optional[str] = None, timeout: int = 15):
+    def __init__(self, base_url: str, api_key: Optional[str] = None, timeout: int = 45):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.timeout = timeout
@@ -40,9 +40,13 @@ class HttpSyncTransport:
                 json=operation,
                 headers=headers,
                 timeout=self.timeout,
+                # Desktop installations may inherit stale HTTP(S)_PROXY
+                # variables. Render is directly reachable over HTTPS, so do
+                # not route synchronization through an unrelated proxy.
+                trust_env=False,
             )
         except httpx.HTTPError as error:
-            raise SyncError(f"Cloud sync transport unavailable: {error}") from error
+            raise SyncError(f"Cloud sync transport unavailable at {self.base_url}: {error}") from error
         if response.status_code in (401, 403):
             raise SyncAuthError("Cloud sync authentication failed")
         if response.status_code == 409:
@@ -62,9 +66,10 @@ class HttpSyncTransport:
                 params={"cursor": cursor, "limit": limit} if cursor else {"limit": limit},
                 headers=headers,
                 timeout=self.timeout,
+                trust_env=False,
             )
         except httpx.HTTPError as error:
-            raise SyncError(f"Cloud sync transport unavailable: {error}") from error
+            raise SyncError(f"Cloud sync transport unavailable at {self.base_url}: {error}") from error
         if response.status_code in (401, 403):
             raise SyncAuthError("Cloud sync authentication failed")
         if response.status_code >= 400:

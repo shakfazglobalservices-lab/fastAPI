@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import Optional, List, Dict, Callable
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QPushButton, QStackedWidget, QScrollArea, QGridLayout, QMessageBox
+    QLabel, QPushButton, QStackedWidget, QScrollArea, QGridLayout, QMessageBox, QProgressDialog
 )
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QThread
 from PySide6.QtGui import QIcon, QPixmap
 
 from app.core.logger import get_logger
@@ -27,6 +27,7 @@ from app.database.models.sales import SalesOrder, SalesOrderStatus
 from app.database.models.inventory import StockMovement
 from app.services.sales_service import money
 from app.services.sync_service import SyncService
+from app.ui.components.sync_worker import SyncWorker
 from datetime import datetime, timedelta
 from sqlalchemy import func
 
@@ -202,6 +203,10 @@ class MainWindow(QMainWindow):
         self._module_pages: Dict[str, QWidget] = {}
         self._dashboard_session = None
         self._dashboard_values = {}
+        self._sync_thread = None
+        self._sync_worker = None
+        self._sync_dialog = None
+        self._dashboard_sync_button = None
         
         # Apply stylesheet
         self.setStyleSheet(get_stylesheet())
@@ -414,6 +419,7 @@ class MainWindow(QMainWindow):
         sync = SecondaryButton("Sync now", icon_name="sync")
         sync.clicked.connect(self._sync_now)
         dashboard_actions.addWidget(sync)
+        self._dashboard_sync_button = sync
         self._dashboard_sync_status = SecondaryLabel("Sync ready")
         dashboard_actions.addWidget(self._dashboard_sync_status)
         dashboard_actions.addStretch()
@@ -447,19 +453,58 @@ class MainWindow(QMainWindow):
         self._dashboard_activity.setText(recent)
 
     def _sync_now(self) -> None:
-        """Push local outbox records and pull remote events for any role."""
-        try:
-            result = SyncService(self._dashboard_session).sync()
-            if result.get("status") == "disabled":
-                self._dashboard_sync_status.setText("Cloud sync disabled — local data is safe")
-            else:
-                self._dashboard_sync_status.setText(
-                    f"Synced: {result.get('sent', 0)} sent, {result.get('pull_received', 0)} received"
-                )
-            self._refresh_dashboard()
-        except Exception as error:
-            logger.error("Dashboard sync failed: %s", error)
-            self._dashboard_sync_status.setText(f"Sync failed: {error}")
+        """Synchronize without blocking the Qt UI thread."""
+        if self._sync_thread is not None:
+            return
+        self._dashboard_sync_button.setEnabled(False)
+        self._dashboard_sync_status.setText("Syncing local records…")
+        self._sync_dialog = QProgressDialog("Syncing local records with the cloud…", "", 0, 0, self)
+        self._sync_dialog.setWindowTitle("Cloud synchronization")
+        self._sync_dialog.setCancelButton(None)
+        self._sync_dialog.setMinimumDuration(0)
+        self._sync_dialog.setModal(False)
+        self._sync_dialog.show()
+        self._sync_thread = QThread(self)
+        self._sync_worker = SyncWorker()
+        self._sync_worker.moveToThread(self._sync_thread)
+        self._sync_thread.started.connect(self._sync_worker.run)
+        self._sync_worker.finished.connect(self._sync_succeeded)
+        self._sync_worker.failed.connect(self._sync_failed)
+        self._sync_worker.finished.connect(self._sync_thread.quit)
+        self._sync_worker.failed.connect(self._sync_thread.quit)
+        self._sync_worker.finished.connect(self._sync_worker.deleteLater)
+        self._sync_worker.failed.connect(self._sync_worker.deleteLater)
+        self._sync_thread.finished.connect(self._sync_thread_finished)
+        self._sync_thread.finished.connect(self._sync_thread.deleteLater)
+        self._sync_thread.start()
+
+    def _sync_succeeded(self, result: dict) -> None:
+        if result.get("status") == "disabled":
+            message = "Cloud sync disabled — local data is safe"
+        else:
+            message = (
+                f"Sync complete: {result.get('sent', 0)} sent, "
+                f"{result.get('failed', 0)} failed, "
+                f"{result.get('pull_received', 0)} received"
+            )
+        self._dashboard_sync_status.setText(message)
+        if self._sync_dialog:
+            self._sync_dialog.setLabelText(message)
+            self._sync_dialog.close()
+        self._refresh_dashboard()
+
+    def _sync_failed(self, error: str) -> None:
+        logger.error("Dashboard sync failed: %s", error)
+        self._dashboard_sync_status.setText(f"Sync failed: {error}")
+        if self._sync_dialog:
+            self._sync_dialog.setLabelText(f"Sync failed: {error}")
+            self._sync_dialog.close()
+
+    def _sync_thread_finished(self) -> None:
+        self._sync_thread = None
+        self._sync_worker = None
+        if self._dashboard_sync_button:
+            self._dashboard_sync_button.setEnabled(True)
 
     def _create_placeholder_page(self, title: str, description: str) -> QWidget:
         """
