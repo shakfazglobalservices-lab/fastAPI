@@ -128,10 +128,12 @@ class SalesHistoryWindow(QMainWindow):
         if result.get("status") == "disabled":
             message = "Cloud sync disabled — local data is safe"
         else:
+            errors = result.get("errors") or []
+            detail = f" — {errors[0]}" if errors else ""
             message = (
                 f"Sync complete: {result.get('sent', 0)} sent, "
                 f"{result.get('failed', 0)} failed, "
-                f"{result.get('pull_received', 0)} received"
+                f"{result.get('pull_received', 0)} received{detail}"
             )
         self._sync_status.setText(message)
         if self._sync_dialog:

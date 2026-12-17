@@ -24,7 +24,7 @@ class HttpSyncTransport:
     """Small authenticated HTTP transport for the Phase 7 backend contract."""
 
     def __init__(self, base_url: str, api_key: Optional[str] = None, timeout: int = 45):
-        self.base_url = base_url.rstrip("/")
+        self.base_url = base_url.strip().rstrip("/")
         self.api_key = api_key
         self.timeout = timeout
         self.device_id = settings.get_device_id()
@@ -135,6 +135,7 @@ class SyncService:
             (SyncOperation.next_attempt_at.is_(None) | (SyncOperation.next_attempt_at <= now)),
         ).order_by(SyncOperation.queued_at.asc()).limit(limit).all()
         sent = failed = conflicts = 0
+        errors = []
         for item in operations:
             item.status = "sent"
             item.attempts += 1
@@ -166,11 +167,13 @@ class SyncService:
                     remote_payload={"error": str(error)},
                 ))
                 conflicts += 1
+                errors.append(f"{item.entity_type}:{item.entity_id} — conflict: {error}")
             except SyncAuthError:
                 item.status = "failed"
                 item.last_error = "Cloud authentication failed"
                 item.next_attempt_at = now + timedelta(minutes=15)
                 failed += 1
+                errors.append(f"{item.entity_type}:{item.entity_id} — authentication failed")
                 self.session.commit()
                 raise
             except SyncError as error:
@@ -178,8 +181,9 @@ class SyncService:
                 item.last_error = str(error)
                 item.next_attempt_at = now + timedelta(seconds=min(3600, 2 ** min(item.attempts, 10)))
                 failed += 1
+                errors.append(f"{item.entity_type}:{item.entity_id} — {error}")
         self.session.commit()
-        return {"status": "complete", "sent": sent, "failed": failed, "conflicts": conflicts}
+        return {"status": "complete", "sent": sent, "failed": failed, "conflicts": conflicts, "errors": errors}
 
     def resolve_conflict(self, conflict_id: UUID, resolution: str, resolved_by: Optional[UUID] = None) -> None:
         """Resolve a conflict explicitly and make the operation retryable if requested."""

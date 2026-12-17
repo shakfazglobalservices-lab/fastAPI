@@ -39,7 +39,7 @@ def test_push_acknowledges_operation_and_records_remote_version(test_db):
     result = service.push_pending()
     operation = test_db.query(SyncOperation).one()
 
-    assert result == {"status": "complete", "sent": 1, "failed": 0, "conflicts": 0}
+    assert result == {"status": "complete", "sent": 1, "failed": 0, "conflicts": 0, "errors": []}
     assert operation.status == "acknowledged"
     assert operation.remote_version == "remote-3"
     assert len(transport.requests) == 1
