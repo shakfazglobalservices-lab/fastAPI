@@ -89,9 +89,9 @@ def _remote_row_exists(session: Session, table: str, record_id: Optional[str]) -
     """Check an existing master row without binding to its legacy ORM model."""
     if not record_id or table not in {"products", "units", "user", "customers"}:
         return False
-    actual_table = '"user"' if table == "user" else table
+    table_sql = 'public."user"' if table == "user" else f'public."{table}"'
     row = session.execute(
-        text(f'SELECT 1 FROM public."{actual_table}" WHERE id = :record_id LIMIT 1'),
+        text(f'SELECT 1 FROM {table_sql} WHERE id = :record_id LIMIT 1'),
         {"record_id": record_id},
     ).first()
     return row is not None
