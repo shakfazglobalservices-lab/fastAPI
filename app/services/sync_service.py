@@ -123,6 +123,65 @@ class SyncService:
             SyncOperation.status.in_(("pending", "failed")),
         ).count()
 
+    def reconcile_local_outbox(self) -> int:
+        """Queue local master data created before outbox hooks were installed.
+
+        This is intentionally run immediately before every sync. It makes the
+        sync button a reliable recovery point for existing installations where
+        products, categories, or units were created by an older application
+        build that did not enqueue mutations yet.
+        """
+        from app.database.models.product import (
+            Category, Unit, Product, ProductUnit, ProductPrice, OpeningStock,
+        )
+        from app.database.models.inventory import Supplier
+        from app.database.models.sales import Customer
+
+        sources = (
+            ("category", Category),
+            ("unit", Unit),
+            ("product", Product),
+            ("product_unit", ProductUnit),
+            ("product_price", ProductPrice),
+            ("opening_stock", OpeningStock),
+            ("supplier", Supplier),
+            ("customer", Customer),
+        )
+        queued = 0
+        for entity_type, model in sources:
+            query = self.session.query(model)
+            if hasattr(model, "is_active"):
+                query = query.filter(model.is_active.is_(True))
+            if entity_type == "product_price":
+                query = query.filter(model.is_active.is_(True))
+            for record in query.all():
+                snapshot = record.to_dict()
+                # A stable revision key gives an updated local row a new
+                # operation while avoiding a new operation on every click.
+                revision = (
+                    snapshot.get("updated_at")
+                    or snapshot.get("last_updated_at")
+                    or snapshot.get("effective_from")
+                    or snapshot.get("created_at")
+                    or str(record.id)
+                )
+                key = f"reconcile:{entity_type}:{record.id}:{revision}"
+                if self.session.query(SyncOperation.id).filter(
+                    SyncOperation.operation_key == key
+                ).first():
+                    continue
+                self.enqueue(
+                    entity_type=entity_type,
+                    entity_id=record.id,
+                    operation="upsert",
+                    payload=snapshot,
+                    operation_key=key,
+                )
+                queued += 1
+        if queued:
+            self.session.commit()
+        return queued
+
     def open_conflict_count(self) -> int:
         return self.session.query(SyncConflict).filter(SyncConflict.resolution == "open").count()
 
@@ -244,6 +303,11 @@ class SyncService:
 
     def sync(self, stream: str = "default") -> Dict[str, int | str]:
         """Push local changes, then pull remote changes using the saved cursor."""
+        reconciled = self.reconcile_local_outbox()
         pushed = self.push_pending()
         pulled = self.pull_changes(stream=stream)
-        return {**pushed, **{f"pull_{key}": value for key, value in pulled.items() if key != "status"}}
+        return {
+            **pushed,
+            "reconciled": reconciled,
+            **{f"pull_{key}": value for key, value in pulled.items() if key != "status"},
+        }

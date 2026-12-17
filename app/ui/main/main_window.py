@@ -485,7 +485,8 @@ class MainWindow(QMainWindow):
             errors = result.get("errors") or []
             detail = f" — {errors[0]}" if errors else ""
             message = (
-                f"Sync complete: {result.get('sent', 0)} sent, "
+                f"Sync complete: {result.get('reconciled', 0)} found, "
+                f"{result.get('sent', 0)} sent, "
                 f"{result.get('failed', 0)} failed, "
                 f"{result.get('pull_received', 0)} received{detail}"
             )
