@@ -52,7 +52,8 @@ class HttpSyncTransport:
         if response.status_code == 409:
             raise ConflictError(response.text or "Cloud sync conflict detected")
         if response.status_code >= 400:
-            raise SyncError(f"Cloud sync rejected operation ({response.status_code})")
+            detail = response.text[:500].replace("\n", " ") if response.text else "no response body"
+            raise SyncError(f"Cloud sync rejected operation ({response.status_code}): {detail}")
         return response.json() if response.content else {}
 
     def pull(self, cursor: Optional[str], limit: int = 100) -> Dict[str, Any]:
@@ -73,7 +74,8 @@ class HttpSyncTransport:
         if response.status_code in (401, 403):
             raise SyncAuthError("Cloud sync authentication failed")
         if response.status_code >= 400:
-            raise SyncError(f"Cloud sync pull rejected ({response.status_code})")
+            detail = response.text[:500].replace("\n", " ") if response.text else "no response body"
+            raise SyncError(f"Cloud sync pull rejected ({response.status_code}): {detail}")
         return response.json() if response.content else {"events": [], "next_cursor": cursor}
 
 

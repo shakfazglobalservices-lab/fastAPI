@@ -1,6 +1,7 @@
 """FastAPI sync endpoint for the Shakfaz Store desktop outbox."""
 
 import hmac
+import logging
 import os
 from datetime import datetime
 from typing import Any, Dict, Optional
@@ -22,6 +23,8 @@ from backend.models import (
     ServerBase,
     SyncEvent,
 )
+
+logger = logging.getLogger("shakfaz.sync")
 
 
 class PushRequest(BaseModel):
@@ -82,17 +85,31 @@ def _deterministic_id(operation_key: str, suffix: str) -> str:
     return str(uuid5(NAMESPACE_URL, f"shakfaz:{operation_key}:{suffix}"))
 
 
+def _remote_row_exists(session: Session, table: str, record_id: Optional[str]) -> bool:
+    """Check an existing master row without binding to its legacy ORM model."""
+    if not record_id or table not in {"products", "units", "user", "customers"}:
+        return False
+    actual_table = '"user"' if table == "user" else table
+    row = session.execute(
+        text(f'SELECT 1 FROM public."{actual_table}" WHERE id = :record_id LIMIT 1'),
+        {"record_id": record_id},
+    ).first()
+    return row is not None
+
+
 def _apply_sales_order(session: Session, request: PushRequest, source_device: Optional[str]) -> None:
     """Project one completed offline sale into the normalized cloud tables."""
     payload = request.payload or {}
     order_id = request.entity_id
+    remote_creator = payload.get("created_by") if _remote_row_exists(session, "user", payload.get("created_by")) else None
+    remote_customer = payload.get("customer_id") if _remote_row_exists(session, "customers", payload.get("customer_id")) else None
     order = session.get(CloudSalesOrder, order_id)
     if order is None:
         order = CloudSalesOrder(id=order_id)
         session.add(order)
 
     order.order_number = payload.get("order_number") or order.order_number or f"OFFLINE-{order_id[:8]}"
-    order.customer_id = payload.get("customer_id")
+    order.customer_id = remote_customer
     order.order_date = _timestamp(payload.get("order_date"), datetime.utcnow())
     order.completed_at = _timestamp(payload.get("completed_at"), order.order_date)
     order.subtotal = payload.get("subtotal", payload.get("total_amount", 0))
@@ -103,7 +120,7 @@ def _apply_sales_order(session: Session, request: PushRequest, source_device: Op
     order.amount_paid = payload.get("amount_paid", 0)
     order.change_amount = payload.get("change_amount", 0)
     order.status = payload.get("status", "completed")
-    order.created_by = payload.get("created_by")
+    order.created_by = remote_creator
     order.notes = payload.get("notes")
     order.source_device = source_device
     order.synced_at = datetime.utcnow()
@@ -130,10 +147,15 @@ def _apply_sales_order(session: Session, request: PushRequest, source_device: Op
         item.item_total = item_data["item_total"]
         item.notes = item_data.get("notes")
 
-        movement = session.get(CloudStockMovement, _deterministic_id(request.operation_key, f"movement:{index}"))
-        if movement is None:
+        movement_id = _deterministic_id(request.operation_key, f"movement:{index}")
+        movement = session.get(CloudStockMovement, movement_id)
+        # Older desktop installations can contain UUIDs generated locally.
+        # Do not let a foreign-key mismatch discard the complete sale. The
+        # order and its line item remain auditable; stock-out is written once
+        # the referenced remote product and unit exist.
+        if movement is None and _remote_row_exists(session, "products", item.product_id) and _remote_row_exists(session, "units", item.unit_id):
             session.add(CloudStockMovement(
-                id=_deterministic_id(request.operation_key, f"movement:{index}"),
+                id=movement_id,
                 product_id=item.product_id,
                 movement_type="sale_out",
                 quantity_base_unit=-abs(float(item.base_quantity)),
@@ -142,7 +164,7 @@ def _apply_sales_order(session: Session, request: PushRequest, source_device: Op
                 reference_type="sales_order",
                 reference_id=order_id,
                 created_at=order.completed_at or datetime.utcnow(),
-                created_by=payload.get("created_by"),
+                created_by=remote_creator,
             ))
 
     for index, payment_data in enumerate(payload.get("payments") or []):
@@ -157,7 +179,7 @@ def _apply_sales_order(session: Session, request: PushRequest, source_device: Op
         payment.reference_number = payment_data.get("reference_number")
         payment.status = payment_data.get("status", "completed")
         payment.processed_at = _timestamp(payment_data.get("processed_at"), order.completed_at)
-        payment.created_by = payload.get("created_by")
+        payment.created_by = remote_creator
 
     invoice_data = payload.get("invoice") or {}
     if invoice_data or payload.get("order_number"):
@@ -174,7 +196,7 @@ def _apply_sales_order(session: Session, request: PushRequest, source_device: Op
         invoice.invoice_date = _timestamp(invoice_data.get("invoice_date"), order.completed_at)
         invoice.status = invoice_data.get("status", "paid")
         invoice.pdf_path = invoice_data.get("pdf_path")
-        invoice.created_by = payload.get("created_by")
+        invoice.created_by = remote_creator
 
 
 def _apply_product_price(session: Session, request: PushRequest) -> None:
@@ -327,6 +349,16 @@ def push(request: PushRequest, x_device_id: Optional[str] = Header(default=None)
         session.commit()
         session.refresh(event)
         return PushResponse(acknowledged=True, operation_key=event.operation_key, version=str(event.event_id), cursor=str(event.event_id))
+    except HTTPException:
+        session.rollback()
+        raise
+    except Exception as error:
+        session.rollback()
+        logger.exception("Sync projection failed for operation %s", request.operation_key)
+        raise HTTPException(
+            status_code=422,
+            detail=f"Sync projection failed: {type(error).__name__}: {error}",
+        ) from error
     finally:
         session.close()
 
