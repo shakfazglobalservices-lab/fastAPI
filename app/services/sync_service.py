@@ -360,6 +360,148 @@ class SyncService:
         order.payment_method = PaymentMethod(payment_method) if payment_method else None
         self.session.flush()
 
+    def _materialize_master_event(self, event: Dict[str, Any]) -> None:
+        """Project pulled catalog events into local POS-readable tables."""
+        from app.database.models.inventory import Supplier
+        from app.database.models.product import Category, Product, ProductPrice, ProductUnit, Unit
+
+        entity_type = event.get("entity_type")
+        payload = event.get("payload") or {}
+
+        def uid(value: Any) -> Optional[UUID]:
+            return UUID(str(value)) if value else None
+
+        def decimal(value: Any, default: str = "0") -> Decimal:
+            return Decimal(str(value if value is not None else default))
+
+        def dt(value: Any) -> Optional[datetime]:
+            if not value:
+                return None
+            return datetime.fromisoformat(str(value).replace("Z", "+00:00")).replace(tzinfo=None)
+
+        entity_id = uid(event.get("entity_id"))
+        if entity_id is None:
+            raise ValueError(f"{entity_type} event has no valid entity_id")
+
+        if entity_type == "category":
+            row = self.session.get(Category, entity_id) or self.session.query(Category).filter(
+                Category.name == payload.get("name")
+            ).first()
+            if row is None:
+                row = Category(id=entity_id)
+                self.session.add(row)
+            row.name = payload.get("name") or row.name
+            row.description = payload.get("description")
+            row.is_active = bool(payload.get("is_active", True))
+            return
+
+        if entity_type == "unit":
+            row = self.session.get(Unit, entity_id) or self.session.query(Unit).filter(
+                (Unit.code == payload.get("code")) | (Unit.name == payload.get("name"))
+            ).first()
+            if row is None:
+                row = Unit(id=entity_id)
+                self.session.add(row)
+            row.name = payload.get("name") or row.name
+            row.code = payload.get("code") or row.code
+            row.unit_type = payload.get("unit_type") or row.unit_type or "count"
+            row.description = payload.get("description")
+            row.is_active = bool(payload.get("is_active", True))
+            return
+
+        if entity_type == "supplier":
+            row = self.session.get(Supplier, entity_id) or self.session.query(Supplier).filter(
+                Supplier.name == payload.get("name")
+            ).first()
+            if row is None:
+                row = Supplier(id=entity_id)
+                self.session.add(row)
+            for field in ("name", "contact_person", "email", "phone", "address", "city", "state", "country", "postal_code", "payment_terms", "tax_id", "website", "notes"):
+                if field in payload:
+                    setattr(row, field, payload.get(field))
+            row.is_active = bool(payload.get("is_active", True))
+            return
+
+        if entity_type == "product":
+            category_id = uid(payload.get("category_id"))
+            if payload.get("_category_name"):
+                category = self.session.query(Category).filter(Category.name == payload["_category_name"]).first()
+                category_id = category.id if category else category_id
+            base_unit_id = uid(payload.get("base_unit_id"))
+            if payload.get("_base_unit_code"):
+                unit = self.session.query(Unit).filter(Unit.code == payload["_base_unit_code"]).first()
+                base_unit_id = unit.id if unit else base_unit_id
+            if not category_id or not base_unit_id:
+                raise ValueError("product references a category or base unit not yet available locally")
+            supplier_id = uid(payload.get("supplier_id"))
+            if payload.get("_supplier_name"):
+                supplier = self.session.query(Supplier).filter(Supplier.name == payload["_supplier_name"]).first()
+                supplier_id = supplier.id if supplier else supplier_id
+            row = self.session.get(Product, entity_id) or self.session.query(Product).filter(
+                Product.sku == payload.get("sku")
+            ).first()
+            if row is None:
+                row = Product(id=entity_id)
+                self.session.add(row)
+            row.name = payload.get("name") or row.name
+            row.sku = payload.get("sku") or row.sku
+            row.barcode = payload.get("barcode")
+            row.category_id = category_id
+            row.base_unit_id = base_unit_id
+            row.supplier_id = supplier_id
+            row.reorder_level = decimal(payload.get("reorder_level")) if payload.get("reorder_level") is not None else None
+            row.reorder_quantity = decimal(payload.get("reorder_quantity")) if payload.get("reorder_quantity") is not None else None
+            row.description = payload.get("description")
+            row.is_active = bool(payload.get("is_active", True))
+            if payload.get("registered_at"):
+                row.registered_at = dt(payload.get("registered_at"))
+            if payload.get("last_updated_at"):
+                row.last_updated_at = dt(payload.get("last_updated_at"))
+            self.session.flush()
+            return
+
+        if entity_type == "product_unit":
+            product_id = uid(payload.get("product_id"))
+            unit_id = uid(payload.get("unit_id"))
+            if payload.get("_unit_code"):
+                unit = self.session.query(Unit).filter(Unit.code == payload["_unit_code"]).first()
+                unit_id = unit.id if unit else unit_id
+            if not product_id or not unit_id:
+                raise ValueError("product_unit references a product or unit not yet available locally")
+            row = self.session.get(ProductUnit, entity_id) or self.session.query(ProductUnit).filter(
+                ProductUnit.product_id == product_id, ProductUnit.unit_id == unit_id
+            ).first()
+            if row is None:
+                row = ProductUnit(id=entity_id)
+                self.session.add(row)
+            row.product_id = product_id
+            row.unit_id = unit_id
+            row.conversion_ratio = decimal(payload.get("conversion_ratio"), "1")
+            row.is_enabled = bool(payload.get("is_enabled", True))
+            row.display_order = str(payload.get("display_order", "0"))
+            self.session.flush()
+            return
+
+        if entity_type == "product_price":
+            product_id = uid(payload.get("product_id"))
+            if not product_id:
+                raise ValueError("product_price has no product_id")
+            row = self.session.get(ProductPrice, entity_id)
+            if row is None:
+                row = ProductPrice(id=entity_id)
+                self.session.add(row)
+            row.product_id = product_id
+            row.product_unit_id = uid(payload.get("product_unit_id"))
+            row.selling_price = decimal(payload.get("selling_price"))
+            row.minimum_price = decimal(payload["minimum_price"]) if payload.get("minimum_price") is not None else None
+            row.effective_from = dt(payload.get("effective_from")) or datetime.utcnow()
+            row.effective_to = dt(payload.get("effective_to"))
+            row.is_active = bool(payload.get("is_active", True))
+            self.session.flush()
+            return
+
+        raise ValueError(f"unsupported master event: {entity_type}")
+
         # Rebuild children from the authoritative event snapshot. This is
         # idempotent and also handles a later correction to an order payload.
         self.session.query(SalesOrderItem).filter(
@@ -442,6 +584,12 @@ class SyncService:
                     # event must not prevent the cursor from advancing, but
                     # log the exact reason for diagnosis.
                     logger.warning("Could not materialize pulled sales order %s: %s", event.get("entity_id"), error)
+            elif event.get("entity_type") in {"category", "unit", "supplier", "product", "product_unit", "product_price"} and event.get("operation") in {"upsert", "create"}:
+                try:
+                    with self.session.begin_nested():
+                        self._materialize_master_event(event)
+                except Exception as error:
+                    logger.warning("Could not materialize pulled %s %s: %s", event.get("entity_type"), event.get("entity_id"), error)
             self.session.add(SyncOperation(
                 operation_key=key,
                 entity_type=event.get("entity_type", "unknown"),
