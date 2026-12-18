@@ -16,9 +16,21 @@ type is defined once here, in a single place, from general to specific:
 """
 
 import tempfile
+import re
 from pathlib import Path
 
 from app.ui.styles.theme import theme
+
+
+def compact_stylesheet(qss: str, factor: float = 0.86) -> str:
+    """Reduce hard-coded QSS dimensions for smaller laptop displays."""
+    factor = max(0.78, min(1.0, float(factor)))
+
+    def scale(match: re.Match[str]) -> str:
+        value = float(match.group(1))
+        return f"{max(1, round(value * factor))}px"
+
+    return re.sub(r"(?i)(?<![A-Za-z-])(-?\d+(?:\.\d+)?)px", scale, qss)
 
 
 def combo_arrow_path() -> str:

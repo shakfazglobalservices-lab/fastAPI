@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QTableWidget, QTableWidgetItem, QLineEdit, QLabel, QMessageBox,
     QDialog, QFormLayout, QTextEdit, QComboBox, QSpinBox, QDateEdit,
-    QDoubleSpinBox, QHeaderView
+    QDoubleSpinBox, QHeaderView, QListWidget
 )
 from PySide6.QtCore import Qt, Signal, QDate
 from PySide6.QtGui import QFont
@@ -24,6 +24,8 @@ from app.services.supplier_service import SupplierService
 from app.services.product_service import ProductService
 from app.database.connection import get_session
 from app.database.models.inventory import PurchaseOrderStatus, PurchaseOrder
+from app.database.models.product import Product, ProductUnit
+from app.services.session_service import SessionService
 from app.core.exceptions import ValidationError, RecordNotFound
 from app.ui.main.sales_history_window import HISTORY_QSS
 
@@ -51,6 +53,7 @@ class PurchaseOrderWindow(QMainWindow):
         self.supplier_service = SupplierService(self.session)
         self.product_service = ProductService(self.session)
         
+        self.user_id = SessionService.get_current_user_id()
         self.setup_ui()
         self.load_purchase_orders()
 
@@ -103,7 +106,7 @@ class PurchaseOrderWindow(QMainWindow):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.itemSelectionChanged.connect(self.on_selection_changed)
         layout.addWidget(self.table)
-        
+
         # Buttons
         button_layout = QHBoxLayout()
         
@@ -151,8 +154,11 @@ class PurchaseOrderWindow(QMainWindow):
             self.table.setItem(row, 2, QTableWidgetItem(po.status.value if po.status else ""))
             self.table.setItem(row, 3, QTableWidgetItem(po.order_date.strftime("%Y-%m-%d")))
             self.table.setItem(row, 4, QTableWidgetItem(str(po.total_amount or 0)))
-            self.table.setItem(row, 5, QTableWidgetItem(str(po.id)))
-            self.table.item(row, 5).setHidden(True)
+            received = sum((item.quantity_received or 0) for item in (po.items or []))
+            self.table.setItem(row, 5, QTableWidgetItem(f"{received:,.2f}"))
+            self.table.item(row, 5).setData(Qt.UserRole, str(po.id))
+            self.table.setItem(row, 6, QTableWidgetItem("Select row for actions"))
+
 
     def on_selection_changed(self):
         """Handle table selection change."""
@@ -171,25 +177,26 @@ class PurchaseOrderWindow(QMainWindow):
         """Handle view PO button."""
         row = self.table.currentRow()
         if row >= 0:
-            po_id = UUID(self.table.item(row, 5).text())
-            # Show PO details
-            pass
+            po_id = UUID(self.table.item(row, 5).data(Qt.UserRole))
+            po = self.session.get(PurchaseOrder, po_id)
+            lines = [f"{i.product.name} · {i.quantity_ordered:g} {i.unit.code} · received {i.quantity_received:g}" for i in po.items]
+            QMessageBox.information(self, "Supply details", f"{po.po_number}\nSupplier: {po.supplier.name}\n\n" + ("\n".join(lines) or "No items recorded."))
 
     def on_edit_po(self):
         """Handle edit PO button."""
         row = self.table.currentRow()
         if row >= 0:
-            po_id = UUID(self.table.item(row, 5).text())
-            # Open edit dialog
-            pass
+            QMessageBox.information(self, "Supply editing", "Only draft supplies can be edited. Create a new supply if this one has already been received.")
 
     def on_receive_po(self):
         """Handle receive PO button."""
         row = self.table.currentRow()
         if row >= 0:
-            po_id = UUID(self.table.item(row, 5).text())
-            # Open receive dialog
-            pass
+            po_id = UUID(self.table.item(row, 5).data(Qt.UserRole))
+            po = self.session.get(PurchaseOrder, po_id)
+            dialog = SupplyReceiptDialog(self, self.po_service, po, self.user_id)
+            if dialog.exec() == QDialog.Accepted:
+                self.load_purchase_orders()
 
 
 class PurchaseOrderFormDialog(QDialog):
@@ -236,6 +243,17 @@ class PurchaseOrderFormDialog(QDialog):
         self.notes_input = QTextEdit()
         self.notes_input.setMaximumHeight(100)
         layout.addRow("Notes", self.notes_input)
+
+        self.product_combo = QComboBox()
+        for product in self.product_service.get_all_active_products():
+            self.product_combo.addItem(f"{product.name} ({product.sku})", product.id)
+        self.quantity_input = QDoubleSpinBox(); self.quantity_input.setRange(0.01, 999999999); self.quantity_input.setDecimals(3); self.quantity_input.setValue(1)
+        self.unit_price_input = QDoubleSpinBox(); self.unit_price_input.setRange(0.01, 999999999); self.unit_price_input.setDecimals(2)
+        add_row = QHBoxLayout(); add_row.addWidget(self.product_combo); add_row.addWidget(self.quantity_input); add_row.addWidget(self.unit_price_input)
+        add_button = QPushButton("Add item"); add_button.clicked.connect(self._add_item); add_row.addWidget(add_button)
+        layout.addRow("Supply item", add_row)
+        self.items_list = QListWidget(); layout.addRow("Items", self.items_list)
+        self._items = []
         
         # Buttons
         button_layout = QHBoxLayout()
@@ -266,9 +284,11 @@ class PurchaseOrderFormDialog(QDialog):
             po = self.po_service.create_purchase_order(
                 po_number=po_number,
                 supplier_id=supplier_id,
-                created_by=None,  # Would get from current user
+                created_by=SessionService.get_current_user_id(),
                 notes=self.notes_input.toPlainText() or None
             )
+            for item in self._items:
+                self.po_service.add_item_to_po(po.id, item[0], item[1], item[2], item[3])
             
             QMessageBox.information(self, "Success", "Purchase order created successfully")
             self.accept()
@@ -277,3 +297,36 @@ class PurchaseOrderFormDialog(QDialog):
         except Exception as e:
             logger.error(f"Error creating PO: {e}")
             QMessageBox.critical(self, "Error", f"Failed to create PO: {str(e)}")
+
+    def _add_item(self):
+        product_id = self.product_combo.currentData()
+        product = self.product_service.session.get(Product, product_id)
+        unit = self.product_service.session.query(ProductUnit).filter(ProductUnit.product_id == product_id, ProductUnit.is_enabled.is_(True)).order_by(ProductUnit.display_order.asc()).first()
+        if not product or not unit:
+            QMessageBox.warning(self, "Supply item", "Select a product with an enabled unit."); return
+        qty = Decimal(str(self.quantity_input.value())); price = Decimal(str(self.unit_price_input.value()))
+        self._items.append((product_id, unit.unit_id, qty, price))
+        self.items_list.addItem(f"{product.name} · {qty:g} {unit.unit.code} · NGN {price:,.2f}")
+
+
+class SupplyReceiptDialog(QDialog):
+    """Record received quantities and post them as purchase-in stock."""
+    def __init__(self, parent, service, po, user_id):
+        super().__init__(parent); self.service = service; self.po = po; self.user_id = user_id
+        self.setWindowTitle(f"Receive supply · {po.po_number}"); self.resize(760, 420)
+        root = QVBoxLayout(self); root.addWidget(QLabel("Enter the quantity physically received. The difference is posted to available stock."))
+        self.table = QTableWidget(len(po.items), 4); self.table.setHorizontalHeaderLabels(["Product", "Ordered", "Already received", "This receipt"]); self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch); root.addWidget(self.table)
+        for row, item in enumerate(po.items):
+            self.table.setItem(row, 0, QTableWidgetItem(item.product.name)); self.table.setItem(row, 1, QTableWidgetItem(str(item.quantity_ordered))); self.table.setItem(row, 2, QTableWidgetItem(str(item.quantity_received or 0)))
+            edit = QDoubleSpinBox(); edit.setRange(float(item.quantity_received or 0), float(item.quantity_ordered)); edit.setDecimals(3); edit.setValue(float(item.quantity_received or 0)); self.table.setCellWidget(row, 3, edit)
+        buttons = QHBoxLayout(); save = QPushButton("Post receipt to stock"); save.setObjectName("btnSuccess"); save.clicked.connect(self._save); buttons.addWidget(save); cancel = QPushButton("Cancel"); cancel.clicked.connect(self.reject); buttons.addWidget(cancel); root.addLayout(buttons)
+
+    def _save(self):
+        try:
+            for row, item in enumerate(self.po.items):
+                value = Decimal(str(self.table.cellWidget(row, 3).value()))
+                if value > Decimal(str(item.quantity_received or 0)):
+                    self.service.record_receipt(item.id, value, self.user_id)
+            self.accept()
+        except Exception as error:
+            QMessageBox.critical(self, "Receipt failed", str(error))

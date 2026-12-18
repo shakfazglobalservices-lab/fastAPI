@@ -363,7 +363,9 @@ class SyncService:
     def _materialize_master_event(self, event: Dict[str, Any]) -> None:
         """Project pulled catalog events into local POS-readable tables."""
         from app.database.models.inventory import Supplier
-        from app.database.models.product import Category, Product, ProductPrice, ProductUnit, Unit
+        from app.database.models.product import (
+            Category, Product, ProductPrice, ProductUnit, Unit, OpeningStock,
+        )
 
         entity_type = event.get("entity_type")
         payload = event.get("payload") or {}
@@ -500,6 +502,23 @@ class SyncService:
             self.session.flush()
             return
 
+        if entity_type == "opening_stock":
+            product_id = uid(payload.get("product_id"))
+            if not product_id:
+                raise ValueError("opening_stock has no product_id")
+            row = self.session.get(OpeningStock, entity_id)
+            if row is None:
+                row = OpeningStock(id=entity_id)
+                self.session.add(row)
+            row.product_id = product_id
+            row.quantity_base_unit = decimal(payload.get("quantity_base_unit"))
+            row.cost_per_base_unit = decimal(payload.get("cost_per_base_unit"))
+            row.total_value = decimal(payload.get("total_value"))
+            row.stock_date = dt(payload.get("stock_date")) or datetime.utcnow()
+            row.notes = payload.get("notes")
+            self.session.flush()
+            return
+
         raise ValueError(f"unsupported master event: {entity_type}")
 
         # Rebuild children from the authoritative event snapshot. This is
@@ -584,7 +603,7 @@ class SyncService:
                     # event must not prevent the cursor from advancing, but
                     # log the exact reason for diagnosis.
                     logger.warning("Could not materialize pulled sales order %s: %s", event.get("entity_id"), error)
-            elif event.get("entity_type") in {"category", "unit", "supplier", "product", "product_unit", "product_price"} and event.get("operation") in {"upsert", "create"}:
+            elif event.get("entity_type") in {"category", "unit", "supplier", "product", "product_unit", "product_price", "opening_stock"} and event.get("operation") in {"upsert", "create"}:
                 try:
                     with self.session.begin_nested():
                         self._materialize_master_event(event)

@@ -10,7 +10,7 @@ from typing import Optional, List, Dict, Callable
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QStackedWidget, QScrollArea, QGridLayout, QMessageBox, QProgressDialog,
-    QFrame, QGroupBox, QCheckBox, QComboBox
+    QFrame, QGroupBox, QCheckBox, QComboBox, QApplication
 )
 from PySide6.QtCore import Qt, Signal, QThread, QSize
 from PySide6.QtGui import QIcon, QPixmap, QColor
@@ -18,7 +18,7 @@ from PySide6.QtGui import QIcon, QPixmap, QColor
 from app.core.logger import get_logger
 from app.services.session_service import SessionService
 from app.ui.styles.theme import theme
-from app.ui.styles.stylesheet import get_stylesheet
+from app.ui.styles.stylesheet import get_stylesheet, compact_stylesheet
 from app.ui.styles.icons import StandardIcons, IconFactory
 from app.ui.components.buttons import GhostButton, SecondaryButton
 from app.ui.components.labels import Heading2, SecondaryLabel
@@ -219,8 +219,13 @@ class MainWindow(QMainWindow):
         self._sync_dialog = None
         self._dashboard_sync_button = None
         
-        # Apply stylesheet
-        self.setStyleSheet(get_stylesheet())
+        # Keep the visual theme readable on smaller salesperson laptops too.
+        # The adjustment is display-based, never role-based, so users on the
+        # same machine always see the same density.
+        screen = self.screen() or QApplication.primaryScreen()
+        screen_width = screen.availableGeometry().width() if screen else 1920
+        self._ui_density = 0.84 if screen_width <= 1440 else (0.92 if screen_width <= 1600 else 1.0)
+        self.setStyleSheet(compact_stylesheet(get_stylesheet(), self._ui_density))
         
         # Setup UI
         self._setup_ui()
@@ -905,10 +910,25 @@ class MainWindow(QMainWindow):
             window.setVisible(True)
             window.show()
 
+        self._compact_widget_styles(window)
+
         self._module_pages[module_id] = page
         self.content_stack.addWidget(page)
         self.content_stack.setCurrentWidget(page)
         page.show()
+
+    def _compact_widget_styles(self, root: QWidget) -> None:
+        """Apply the shell's compact density to a module's inline QSS."""
+        factor = getattr(self, "_ui_density", 1.0)
+        if factor >= 0.999:
+            return
+        for widget in [root, *root.findChildren(QWidget)]:
+            if widget.property("shakfazDensityApplied"):
+                continue
+            stylesheet = widget.styleSheet()
+            if stylesheet:
+                widget.setStyleSheet(compact_stylesheet(stylesheet, factor))
+            widget.setProperty("shakfazDensityApplied", True)
 
     def _open_product_wizard(self) -> None:
         from app.ui.main.product_registration_form import ProductRegistrationWizard

@@ -18,6 +18,7 @@ from PySide6.QtCore import Qt, Signal
 from app.core.logger import get_logger
 from app.database.connection import get_session
 from app.services.product_service import ProductService
+from app.services.inventory_service import InventoryService
 from app.ui.components.cards import add_soft_shadow
 from app.ui.main.sales_history_window import HISTORY_QSS, _combo_arrow_path
 
@@ -95,6 +96,7 @@ class ProductListWindow(QWidget):
 
         self.session = get_session()
         self.product_service = ProductService(self.session)
+        self.inventory_service = InventoryService(self.session)
 
         # Data
         self._all_products = []
@@ -314,11 +316,10 @@ class ProductListWindow(QWidget):
             price_text = f"NGN {Decimal(str(price.selling_price)):,.2f}" if price else "—"
             self.table.setItem(row_idx, 3, self._cell(price_text, right=True))
 
-            opening_stock = self.product_service.get_opening_stock(product.id)
-            if opening_stock:
-                stock_text = f"{_format_quantity(opening_stock.quantity_base_unit)} {unit_code}".strip()
-            else:
-                stock_text = "—"
+            # Display the current balance, including opening stock, supplies,
+            # sales, returns, and adjustments—not only the initial opening row.
+            stock = self.inventory_service.get_stock_level(product.id)
+            stock_text = f"{_format_quantity(stock)} {unit_code}".strip()
             self.table.setItem(row_idx, 4, self._cell(stock_text, right=True))
 
             self.table.setCellWidget(row_idx, 5, self._create_actions_widget(product.id))

@@ -403,11 +403,43 @@ class PurchaseOrderService:
         try:
             quantity_received = Decimal(str(quantity_received))
             
+            # Read the item before updating it so repeated receipt actions post
+            # only the newly received quantity into inventory.
+            current_item = self.session.query(PurchaseOrderItem).filter(
+                PurchaseOrderItem.id == item_id
+            ).first()
+            if current_item is None:
+                raise RecordNotFound(f"Purchase order item not found: {item_id}")
+            existing_received = Decimal(str(current_item.quantity_received or 0))
+            delta = quantity_received - existing_received
+            if delta < 0:
+                raise ValidationError("Received quantity cannot be reduced after stock has been posted")
+
             item = self.repos.purchase_order_item.record_receipt(
                 item_id=item_id,
                 quantity_received=quantity_received
             )
-            charge = Decimal(str(quantity_received * item.unit_price)).quantize(Decimal("0.01"))
+            if delta > 0:
+                # A receipt is an inventory transaction, not just a PO status
+                # update. Convert the supplied unit to base units and queue it
+                # for cloud synchronization.
+                from app.database.models.product import ProductUnit
+                from app.services.inventory_service import InventoryService
+                product_unit = self.session.query(ProductUnit).filter(
+                    ProductUnit.product_id == item.product_id,
+                    ProductUnit.unit_id == item.unit_id,
+                    ProductUnit.is_enabled.is_(True),
+                ).first()
+                ratio = Decimal(str(product_unit.conversion_ratio or 1)) if product_unit else Decimal("1")
+                InventoryService(self.session).record_purchase_in(
+                    product_id=item.product_id,
+                    quantity=delta * ratio,
+                    unit_id=item.unit_id,
+                    purchase_order_id=item.purchase_order.id,
+                    notes=f"Supply receipt {item.purchase_order.po_number}",
+                    created_by=created_by,
+                )
+            charge = Decimal(str(delta * item.unit_price)).quantize(Decimal("0.01"))
             if charge > 0:
                 self.session.add(SupplierLedgerEntry(
                     supplier_id=item.purchase_order.supplier_id,
