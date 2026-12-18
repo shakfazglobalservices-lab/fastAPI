@@ -10,15 +10,17 @@ from uuid import UUID
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QTableWidget, QTableWidgetItem, QLineEdit, QLabel, QMessageBox,
-    QDialog, QFormLayout, QTextEdit, QComboBox
+    QDialog, QFormLayout, QTextEdit, QComboBox, QHeaderView, QFrame
 )
-from PySide6.QtCore import Qt, pyqtSignal, QTimer
+from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QIcon
 
 from app.core.logger import get_logger
 from app.services.supplier_service import SupplierService
 from app.database.connection import get_session
 from app.core.exceptions import ValidationError, RecordNotFound
+from app.ui.main.sales_history_window import HISTORY_QSS
+from app.ui.components.cards import add_soft_shadow
 
 logger = get_logger(__name__)
 
@@ -31,10 +33,10 @@ class SupplierWindow(QMainWindow):
     """
     
     # Signals
-    supplier_selected = pyqtSignal(UUID)
-    add_supplier_clicked = pyqtSignal()
-    edit_supplier_clicked = pyqtSignal(UUID)
-    delete_supplier_clicked = pyqtSignal(UUID)
+    supplier_selected = Signal(UUID)
+    add_supplier_clicked = Signal()
+    edit_supplier_clicked = Signal(UUID)
+    delete_supplier_clicked = Signal(UUID)
 
     def __init__(self):
         """Initialize supplier window."""
@@ -52,10 +54,21 @@ class SupplierWindow(QMainWindow):
         """Setup UI components."""
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
+        central_widget.setStyleSheet(HISTORY_QSS)
         
         layout = QVBoxLayout()
         central_widget.setLayout(layout)
         
+        # Page heading and supply actions
+        heading = QVBoxLayout()
+        title = QLabel("Supplies")
+        title.setObjectName("pageTitle")
+        subtitle = QLabel("Record supplier purchase orders, receipts, and supply commitments")
+        subtitle.setObjectName("pageSubtitle")
+        heading.addWidget(title)
+        heading.addWidget(subtitle)
+        layout.addLayout(heading)
+
         # Search bar
         search_layout = QHBoxLayout()
         search_layout.addWidget(QLabel("Search:"))
@@ -66,34 +79,46 @@ class SupplierWindow(QMainWindow):
         search_layout.addWidget(self.search_input)
         
         btn_add = QPushButton("Add Supplier")
+        btn_add.setObjectName("btnPrimary")
         btn_add.clicked.connect(self.on_add_supplier)
         search_layout.addWidget(btn_add)
         
         layout.addLayout(search_layout)
         
         # Suppliers table
+        table_panel = QFrame()
+        table_panel.setObjectName("panel")
+        add_soft_shadow(table_panel, 22, 5, 26)
+        table_layout = QVBoxLayout(table_panel)
+        table_layout.setContentsMargins(18, 16, 18, 18)
         self.table = QTableWidget()
+        self.table.setObjectName("historyTable")
         self.table.setColumnCount(6)
         self.table.setHorizontalHeaderLabels([
             "Name", "Email", "Phone", "City", "Country", "Actions"
         ])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.itemSelectionChanged.connect(self.on_selection_changed)
-        layout.addWidget(self.table)
+        table_layout.addWidget(self.table)
+        layout.addWidget(table_panel, 1)
         
         # Buttons
         button_layout = QHBoxLayout()
         
         self.btn_edit = QPushButton("Edit")
+        self.btn_edit.setObjectName("btnOutline")
         self.btn_edit.clicked.connect(self.on_edit_supplier)
         self.btn_edit.setEnabled(False)
         button_layout.addWidget(self.btn_edit)
         
         self.btn_delete = QPushButton("Delete")
+        self.btn_delete.setObjectName("btnDanger")
         self.btn_delete.clicked.connect(self.on_delete_supplier)
         self.btn_delete.setEnabled(False)
         button_layout.addWidget(self.btn_delete)
         
         self.btn_view_orders = QPushButton("View Orders")
+        self.btn_view_orders.setObjectName("btnPrimary")
         self.btn_view_orders.clicked.connect(self.on_view_orders)
         self.btn_view_orders.setEnabled(False)
         button_layout.addWidget(self.btn_view_orders)

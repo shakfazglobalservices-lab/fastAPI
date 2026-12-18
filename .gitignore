@@ -71,6 +71,7 @@ build/
 dist/
 *.egg-info/
 *.spec
+!shakfaz_store.spec
 
 # ===== Application Specific =====
 logs/
@@ -81,6 +82,8 @@ temp/
 *.png
 *.jpg
 *.jpeg
+!app/assets/
+!app/assets/*.png
 
 # ===== OS =====
 .DS_Store

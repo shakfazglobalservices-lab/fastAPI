@@ -60,6 +60,31 @@ class SalesService:
         self.session.flush()
         return order
 
+    def can_edit_order(self, order_id: UUID, user_id: Optional[UUID] = None) -> bool:
+        """Only unsynced draft orders may be changed in the POS."""
+        order = self.session.query(SalesOrder).filter(SalesOrder.id == order_id).first()
+        if order is None or order.status != SalesOrderStatus.DRAFT:
+            return False
+        if user_id is not None and order.created_by != user_id:
+            return False
+        return not SyncService(self.session).entity_has_remote_record("sales_order", order.id)
+
+    def delete_unsynced_order(self, order_id: UUID, user_id: UUID) -> None:
+        """Delete a paused local order only before it has been synchronized."""
+        order = self.session.query(SalesOrder).filter(SalesOrder.id == order_id).first()
+        if order is None:
+            raise RecordNotFound(f"Sales order not found: {order_id}")
+        if not self.can_edit_order(order_id, user_id):
+            raise ValidationError("Only your unsynced draft orders can be deleted")
+        from app.database.models.sync import SyncOperation
+        self.session.query(SyncOperation).filter(
+            SyncOperation.entity_type == "sales_order",
+            SyncOperation.entity_id == str(order.id),
+            SyncOperation.status.in_(("pending", "failed", "conflict")),
+        ).delete(synchronize_session=False)
+        self.session.delete(order)
+        self.session.commit()
+
     def _get_price(self, product_id: UUID, product_unit_id: Optional[UUID]) -> ProductPrice:
         query = self.session.query(ProductPrice).filter(
             ProductPrice.product_id == product_id,
@@ -109,6 +134,8 @@ class SalesService:
         unit_price: Optional[Decimal] = None,
         discount_percent: Decimal = Decimal("0"),
     ) -> SalesOrderItem:
+        if not self.can_edit_order(order_id, created_by):
+            raise ValidationError("This order is locked because it has already been synchronized")
         order = self.repos.sales_order.get_draft(order_id)
         product = self.repos.product.read_or_404(product_id)
         product_unit = self.session.query(ProductUnit).filter(
@@ -184,6 +211,8 @@ class SalesService:
         return item
 
     def update_item_quantity(self, order_id: UUID, item_id: UUID, quantity: Decimal) -> SalesOrderItem:
+        if not self.can_edit_order(order_id):
+            raise ValidationError("This order is locked because it has already been synchronized")
         order = self.repos.sales_order.get_draft(order_id)
         item = self.session.query(SalesOrderItem).filter(
             SalesOrderItem.id == item_id, SalesOrderItem.sales_order_id == order.id
@@ -208,6 +237,8 @@ class SalesService:
         return item
 
     def remove_item(self, order_id: UUID, item_id: UUID) -> None:
+        if not self.can_edit_order(order_id):
+            raise ValidationError("This order is locked because it has already been synchronized")
         order = self.repos.sales_order.get_draft(order_id)
         item = self.session.query(SalesOrderItem).filter(
             SalesOrderItem.id == item_id,

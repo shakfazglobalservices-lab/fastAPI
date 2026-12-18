@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QDialog, QFormLayout, QTextEdit, QComboBox, QSpinBox, QDateEdit,
     QDoubleSpinBox, QHeaderView
 )
-from PySide6.QtCore import Qt, pyqtSignal, QDate
+from PySide6.QtCore import Qt, Signal, QDate
 from PySide6.QtGui import QFont
 
 from app.core.logger import get_logger
@@ -23,8 +23,9 @@ from app.services.purchase_order_service import PurchaseOrderService
 from app.services.supplier_service import SupplierService
 from app.services.product_service import ProductService
 from app.database.connection import get_session
-from app.database.models.inventory import PurchaseOrderStatus
+from app.database.models.inventory import PurchaseOrderStatus, PurchaseOrder
 from app.core.exceptions import ValidationError, RecordNotFound
+from app.ui.main.sales_history_window import HISTORY_QSS
 
 logger = get_logger(__name__)
 
@@ -36,13 +37,13 @@ class PurchaseOrderWindow(QMainWindow):
     Displays list of purchase orders with create, view, edit, receive operations.
     """
     
-    po_created = pyqtSignal()
-    po_updated = pyqtSignal()
+    po_created = Signal()
+    po_updated = Signal()
 
     def __init__(self):
         """Initialize purchase order window."""
         super().__init__()
-        self.setWindowTitle("Purchase Orders")
+        self.setWindowTitle("Supplies")
         self.setGeometry(100, 100, 1200, 700)
         
         self.session = get_session()
@@ -57,8 +58,16 @@ class PurchaseOrderWindow(QMainWindow):
         """Setup UI components."""
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
+        central_widget.setStyleSheet(HISTORY_QSS)
         
         layout = QVBoxLayout()
+        layout.setContentsMargins(24, 20, 24, 24)
+        title = QLabel("Supplies")
+        title.setObjectName("pageTitle")
+        subtitle = QLabel("Record supplier orders and track received stock")
+        subtitle.setObjectName("pageSubtitle")
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
         central_widget.setLayout(layout)
         
         # Filter bar
@@ -78,6 +87,7 @@ class PurchaseOrderWindow(QMainWindow):
         filter_layout.addStretch()
         
         btn_new = QPushButton("New PO")
+        btn_new.setObjectName("btnPrimary")
         btn_new.clicked.connect(self.on_new_po)
         filter_layout.addWidget(btn_new)
         
@@ -85,6 +95,7 @@ class PurchaseOrderWindow(QMainWindow):
         
         # PO table
         self.table = QTableWidget()
+        self.table.setObjectName("historyTable")
         self.table.setColumnCount(7)
         self.table.setHorizontalHeaderLabels([
             "PO Number", "Supplier", "Status", "Order Date", "Total", "Received", "Actions"
@@ -97,16 +108,19 @@ class PurchaseOrderWindow(QMainWindow):
         button_layout = QHBoxLayout()
         
         self.btn_view = QPushButton("View")
+        self.btn_view.setObjectName("btnOutline")
         self.btn_view.clicked.connect(self.on_view_po)
         self.btn_view.setEnabled(False)
         button_layout.addWidget(self.btn_view)
         
         self.btn_edit = QPushButton("Edit")
+        self.btn_edit.setObjectName("btnOutline")
         self.btn_edit.clicked.connect(self.on_edit_po)
         self.btn_edit.setEnabled(False)
         button_layout.addWidget(self.btn_edit)
         
         self.btn_receive = QPushButton("Record Receipt")
+        self.btn_receive.setObjectName("btnSuccess")
         self.btn_receive.clicked.connect(self.on_receive_po)
         self.btn_receive.setEnabled(False)
         button_layout.addWidget(self.btn_receive)
@@ -117,9 +131,11 @@ class PurchaseOrderWindow(QMainWindow):
     def load_purchase_orders(self):
         """Load purchase orders."""
         try:
-            # For now, get all POs (repo would need status filter method)
-            # This is a simplified version
-            pos = []  # Would populate from service
+            query = self.session.query(PurchaseOrder).order_by(PurchaseOrder.order_date.desc())
+            selected = self.status_filter.currentData()
+            if selected:
+                query = query.filter(PurchaseOrder.status == PurchaseOrderStatus(selected))
+            pos = query.limit(500).all()
             self.populate_table(pos)
         except Exception as e:
             logger.error(f"Error loading POs: {e}")

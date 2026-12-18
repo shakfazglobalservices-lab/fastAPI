@@ -8,9 +8,10 @@ from app.services.sync_service import SyncService
 
 
 class FakeTransport:
-    def __init__(self, mode="ack"):
+    def __init__(self, mode="ack", events=None):
         self.mode = mode
         self.requests = []
+        self.events = events or []
 
     def push(self, operation):
         self.requests.append(operation)
@@ -19,6 +20,12 @@ class FakeTransport:
         if self.mode == "error":
             raise SyncError("offline")
         return {"version": "remote-3"}
+
+    def pull(self, cursor, limit=100):
+        start = int(cursor or 0)
+        events = [event for event in self.events if int(event["version"]) > start][:limit]
+        next_cursor = events[-1]["version"] if events else cursor
+        return {"events": events, "next_cursor": next_cursor}
 
 
 def test_enqueue_is_idempotent(test_db):
@@ -58,3 +65,26 @@ def test_push_retains_conflict_for_explicit_resolution(test_db):
 
     service.resolve_conflict(conflict.id, "dismissed")
     assert service.open_conflict_count() == 0
+
+
+def test_pull_persists_cursor_and_deduplicates_remote_events(test_db):
+    event = {
+        "operation_key": "remote:product:123:v1",
+        "entity_type": "product",
+        "entity_id": "123",
+        "operation": "upsert",
+        "payload": {"id": "123", "name": "Remote product"},
+        "version": "1",
+    }
+    transport = FakeTransport(events=[event])
+    service = SyncService(test_db, transport=transport)
+
+    first = service.pull_changes()
+    second = service.pull_changes()
+
+    assert first == {"status": "complete", "received": 1, "duplicates": 0}
+    assert second == {"status": "complete", "received": 0, "duplicates": 0}
+    operation = test_db.query(SyncOperation).filter(
+        SyncOperation.operation_key == event["operation_key"]
+    ).one()
+    assert operation.status == "received"

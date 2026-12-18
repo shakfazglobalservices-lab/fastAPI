@@ -27,6 +27,10 @@
   whitelist with UUID-based upserts.
 - Stable child IDs and operation-key idempotency prevent duplicate rows on retry.
 - Regression tests for enqueue idempotency, acknowledgement, conflicts, and resolution.
+- In-app synchronization monitor showing durable operation status, retry attempts,
+  timestamps, errors, and open conflict counts.
+- Recoverable failed/conflict operations can be returned to the pending queue from
+  the monitor without deleting the underlying audit record.
 
 ## Local database changes
 
@@ -68,4 +72,3 @@ The cloud connection string is not embedded in the desktop app. Set `SYNC_DATABA
 
 - Add remote-change application adapters for products, sales, inventory, customers, and finance.
 - Enqueue mutations from sales, products, inventory, customers, and finance workflows.
-- Add an in-app sync status/conflict review screen.

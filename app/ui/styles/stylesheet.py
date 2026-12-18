@@ -1,21 +1,68 @@
 """
 Application QSS stylesheet.
 
-Provides professional Qt stylesheet based on theme design system.
+Provides the Qt stylesheet based on the theme design system.
+
+Rule order matters in QSS (later rules win on equal specificity), so every widget
+type is defined once here, in a single place, from general to specific:
+
+    1. Global reset and base widgets
+    2. Inputs (line edit, combo, spin, date)
+    3. Containers (group box, tabs, dialogs, menus, scroll bars)
+    4. Tables
+    5. Buttons (base + variants)
+    6. App shell (sidebar, navigation, top bar)
+    7. Shared page components (cards, KPI cards, badges, row buttons)
 """
 
+import tempfile
+from pathlib import Path
+
 from app.ui.styles.theme import theme
+
+
+def combo_arrow_path() -> str:
+    """Return the path of the drop-down chevron PNG, creating it once.
+
+    Returns an empty string if no QApplication exists yet (pixmaps cannot be
+    created before that); the stylesheet then simply omits the arrow image.
+    """
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPen, QPixmap, QPolygonF
+
+    path = Path(tempfile.gettempdir()) / "shakfaz_combo_arrow.png"
+    if path.exists():
+        return path.as_posix()
+    if QGuiApplication.instance() is None:
+        return ""
+    pixmap = QPixmap(28, 28)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor("#43557A"), 3)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    painter.setPen(pen)
+    painter.drawPolyline(QPolygonF([QPointF(7, 10), QPointF(14, 18), QPointF(21, 10)]))
+    painter.end()
+    pixmap.save(str(path), "PNG")
+    return path.as_posix()
 
 
 def get_stylesheet() -> str:
     """
     Get complete application stylesheet.
-    
+
     Returns:
         QSS stylesheet string
     """
+    arrow = combo_arrow_path()
+    arrow_rule = f"image: url({arrow});" if arrow else "image: none;"
+
     return f"""
-/* ===== GLOBAL STYLES ===== */
+/* =====================================================================
+   1. GLOBAL RESET AND BASE WIDGETS
+   ===================================================================== */
 
 * {{
     margin: 0px;
@@ -25,10 +72,14 @@ def get_stylesheet() -> str:
 }}
 
 QMainWindow {{
-    background-color: {theme.colors.NAVY_DEEP};
+    background-color: #EEF2FF;
     color: {theme.colors.TEXT_PRIMARY};
     font-family: {theme.typography.FAMILY};
     font-size: {theme.typography.BODY}px;
+}}
+
+QMainWindow > QWidget {{
+    background-color: #EEF2FF;
 }}
 
 QWidget {{
@@ -38,125 +89,9 @@ QWidget {{
     font-size: {theme.typography.BODY}px;
 }}
 
-/* ===== BUTTONS ===== */
-
-QPushButton {{
-    background-color: {theme.colors.TEAL};
-    color: {theme.colors.WHITE};
-    border: none;
-    border-radius: {theme.components.BUTTON_RADIUS}px;
-    padding: {theme.components.BUTTON_PADDING_V}px {theme.components.BUTTON_PADDING_H}px;
-    font-weight: {theme.typography.WEIGHT_SEMIBOLD};
-    min-height: {theme.components.BUTTON_HEIGHT}px;
-}}
-
-QPushButton:hover {{
-    background-color: {theme.colors.TEAL_LIGHT};
-}}
-
-QPushButton:pressed {{
-    background-color: {theme.colors.TEAL_DARK};
-}}
-
-QPushButton:disabled {{
-    background-color: {theme.colors.LIGHT_GRAY};
-    color: {theme.colors.TEXT_DISABLED};
-}}
-
-QPushButton#secondary {{
-    background-color: {theme.colors.SLATE};
-}}
-
-QPushButton#secondary:hover {{
-    background-color: {theme.colors.CHARCOAL};
-}}
-
-QPushButton#danger {{
-    background-color: {theme.colors.ERROR};
-}}
-
-QPushButton#danger:hover {{
-    background-color: #DC2626;
-}}
-
-QPushButton#ghost {{
+QWidget#modulePage {{
     background-color: transparent;
-    color: {theme.colors.TEAL};
-    border: 1px solid {theme.colors.TEAL};
 }}
-
-QPushButton#ghost:hover {{
-    background-color: rgba(0, 168, 168, 0.1);
-}}
-
-/* ===== LINE EDITS ===== */
-
-QLineEdit {{
-    background-color: {theme.colors.WHITE};
-    color: {theme.colors.TEXT_PRIMARY};
-    border: 1px solid {theme.colors.LIGHT_GRAY};
-    border-radius: {theme.components.INPUT_RADIUS}px;
-    padding: {theme.components.INPUT_PADDING_V}px {theme.components.INPUT_PADDING_H}px;
-    min-height: {theme.components.INPUT_HEIGHT}px;
-    font-size: {theme.typography.BODY}px;
-}}
-
-QLineEdit:focus {{
-    border: 2px solid {theme.colors.TEAL};
-    padding: {theme.components.INPUT_PADDING_V - 1}px {theme.components.INPUT_PADDING_H - 1}px;
-}}
-
-QLineEdit::placeholder {{
-    color: {theme.colors.TEXT_SECONDARY};
-}}
-
-/* ===== COMBO BOXES ===== */
-
-QComboBox {{
-    background-color: {theme.colors.WHITE};
-    color: {theme.colors.TEXT_PRIMARY};
-    border: 1px solid {theme.colors.LIGHT_GRAY};
-    border-radius: {theme.components.INPUT_RADIUS}px;
-    padding: {theme.components.INPUT_PADDING_V}px {theme.components.INPUT_PADDING_H}px;
-    min-height: {theme.components.INPUT_HEIGHT}px;
-}}
-
-QComboBox:focus {{
-    border: 2px solid {theme.colors.TEAL};
-}}
-
-QComboBox::drop-down {{
-    border: none;
-    width: 20px;
-}}
-
-QComboBox::down-arrow {{
-    image: none;
-}}
-
-QComboBox QAbstractItemView {{
-    background-color: {theme.colors.WHITE};
-    color: {theme.colors.TEXT_PRIMARY};
-    selection-background-color: {theme.colors.TEAL};
-    selection-color: {theme.colors.WHITE};
-}}
-
-/* ===== TEXT EDITS ===== */
-
-QTextEdit {{
-    background-color: {theme.colors.WHITE};
-    color: {theme.colors.TEXT_PRIMARY};
-    border: 1px solid {theme.colors.LIGHT_GRAY};
-    border-radius: {theme.components.INPUT_RADIUS}px;
-    padding: {theme.components.INPUT_PADDING_V}px {theme.components.INPUT_PADDING_H}px;
-    font-size: {theme.typography.BODY}px;
-}}
-
-QTextEdit:focus {{
-    border: 2px solid {theme.colors.TEAL};
-}}
-
-/* ===== LABELS ===== */
 
 QLabel {{
     color: {theme.colors.TEXT_PRIMARY};
@@ -182,34 +117,30 @@ QLabel#secondary {{
     color: {theme.colors.TEXT_SECONDARY};
 }}
 
-/* ===== CHECKBOXES ===== */
-
 QCheckBox {{
     color: {theme.colors.TEXT_PRIMARY};
     spacing: {theme.spacing.SM}px;
 }}
 
 QCheckBox::indicator {{
-    width: 18px;
-    height: 18px;
+    width: 20px;
+    height: 20px;
     border-radius: {theme.radius.SMALL}px;
 }}
 
 QCheckBox::indicator:unchecked {{
-    border: 1px solid {theme.colors.TEAL};
-    background-color: transparent;
+    border: 1px solid #9FB3D9;
+    background-color: #FFFFFF;
 }}
 
 QCheckBox::indicator:checked {{
-    border: 1px solid {theme.colors.TEAL};
-    background-color: {theme.colors.TEAL};
+    border: 1px solid #2563EB;
+    background-color: #2563EB;
 }}
 
 QCheckBox::indicator:hover {{
-    border: 1px solid {theme.colors.TEAL_LIGHT};
+    border: 1px solid #2563EB;
 }}
-
-/* ===== RADIO BUTTONS ===== */
 
 QRadioButton {{
     color: {theme.colors.TEXT_PRIMARY};
@@ -217,50 +148,190 @@ QRadioButton {{
 }}
 
 QRadioButton::indicator {{
-    width: 18px;
-    height: 18px;
-    border-radius: 9px;
+    width: 20px;
+    height: 20px;
+    border-radius: 10px;
 }}
 
 QRadioButton::indicator:unchecked {{
-    border: 1px solid {theme.colors.TEAL};
-    background-color: transparent;
+    border: 1px solid #9FB3D9;
+    background-color: #FFFFFF;
 }}
 
 QRadioButton::indicator:checked {{
-    border: 1px solid {theme.colors.TEAL};
-    background-color: {theme.colors.TEAL};
+    border: 1px solid #2563EB;
+    background-color: #2563EB;
 }}
 
-/* ===== TABLES ===== */
-
-QTableWidget {{
-    background-color: {theme.colors.WHITE};
-    alternate-background-color: {theme.colors.OFF_WHITE};
-    gridline-color: {theme.colors.LIGHT_GRAY};
+QProgressBar {{
     border: 1px solid {theme.colors.LIGHT_GRAY};
-    border-radius: {theme.components.CARD_RADIUS}px;
+    border-radius: {theme.components.INPUT_RADIUS}px;
+    background-color: {theme.colors.OFF_WHITE};
+    text-align: center;
+    color: {theme.colors.TEXT_PRIMARY};
+    min-height: 24px;
 }}
 
-QTableWidget::item {{
-    padding: {theme.spacing.SM}px;
-    border: none;
-}}
-
-QTableWidget::item:selected {{
+QProgressBar::chunk {{
     background-color: {theme.colors.TEAL};
-    color: {theme.colors.WHITE};
+    border-radius: {theme.components.INPUT_RADIUS}px;
 }}
 
-QHeaderView::section {{
+QProgressDialog {{
+    background-color: #FFFFFF;
+}}
+
+QSplitter::handle {{
+    background-color: {theme.colors.LIGHT_GRAY};
+}}
+
+QSplitter::handle:hover {{
+    background-color: {theme.colors.TEAL};
+}}
+
+QStatusBar {{
     background-color: {theme.colors.SLATE};
     color: {theme.colors.WHITE};
-    padding: {theme.spacing.SM}px;
-    border: none;
-    font-weight: {theme.typography.WEIGHT_SEMIBOLD};
+    border-top: 1px solid {theme.colors.NAVY_DEEP};
+    padding: {theme.spacing.XS}px {theme.spacing.SM}px;
 }}
 
-/* ===== SCROLL BARS ===== */
+/* =====================================================================
+   2. INPUTS
+   ===================================================================== */
+
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit, QDateTimeEdit, QTimeEdit {{
+    min-height: 42px;
+    background-color: #FFFFFF;
+    color: {theme.colors.TEXT_PRIMARY};
+    border: 1px solid #D7E0ED;
+    border-radius: 10px;
+    padding: 0px 12px;
+    font-size: {theme.typography.BODY}px;
+}}
+
+QLineEdit:hover, QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover,
+QDateEdit:hover, QDateTimeEdit:hover, QTimeEdit:hover {{
+    border: 1px solid #9FB3D9;
+}}
+
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus,
+QDateEdit:focus, QDateTimeEdit:focus, QTimeEdit:focus {{
+    border: 2px solid #2563EB;
+}}
+
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled,
+QDateEdit:disabled, QDateTimeEdit:disabled, QTimeEdit:disabled {{
+    background-color: #F3F6FB;
+    color: {theme.colors.TEXT_DISABLED};
+}}
+
+QTextEdit {{
+    background-color: #FFFFFF;
+    color: {theme.colors.TEXT_PRIMARY};
+    border: 1px solid #D7E0ED;
+    border-radius: 10px;
+    padding: {theme.components.INPUT_PADDING_V}px {theme.components.INPUT_PADDING_H}px;
+    font-size: {theme.typography.BODY}px;
+}}
+
+QTextEdit:focus {{
+    border: 2px solid #2563EB;
+}}
+
+/* Drop-down arrow for combo boxes and date pickers */
+
+QComboBox::drop-down, QDateEdit::drop-down, QDateTimeEdit::drop-down {{
+    border: none;
+    width: 34px;
+}}
+
+QComboBox::down-arrow, QDateEdit::down-arrow, QDateTimeEdit::down-arrow {{
+    {arrow_rule}
+    width: 14px;
+    height: 14px;
+    margin-right: 10px;
+}}
+
+QComboBox QAbstractItemView {{
+    background-color: #FFFFFF;
+    color: {theme.colors.TEXT_PRIMARY};
+    border: 1px solid #DCE4F3;
+    selection-background-color: #DCE9FF;
+    selection-color: #0B1534;
+    outline: none;
+}}
+
+QSpinBox::up-button, QDoubleSpinBox::up-button,
+QSpinBox::down-button, QDoubleSpinBox::down-button {{
+    background-color: {theme.colors.OFF_WHITE};
+    border: 1px solid {theme.colors.LIGHT_GRAY};
+    width: 20px;
+}}
+
+/* =====================================================================
+   3. CONTAINERS: GROUP BOX, TABS, DIALOGS, MENUS, SCROLL
+   ===================================================================== */
+
+QDialog {{
+    background-color: #EEF2FF;
+    color: {theme.colors.TEXT_PRIMARY};
+}}
+
+QFileDialog {{
+    background-color: {theme.colors.WHITE};
+    alternate-background-color: {theme.colors.OFF_WHITE};
+}}
+
+QGroupBox {{
+    background-color: #FFFFFF;
+    border: 1px solid #DDE5EF;
+    border-radius: 16px;
+    margin-top: 14px;
+    padding: 18px 12px 12px 12px;
+    font-weight: 700;
+    color: #172B4D;
+}}
+
+QGroupBox::title {{
+    subcontrol-origin: margin;
+    left: 16px;
+    padding: 0 8px;
+    background-color: #EEF2FF;
+}}
+
+QTabWidget::pane {{
+    background-color: #FFFFFF;
+    border: 1px solid #DDE5EF;
+    border-radius: 14px;
+    top: -1px;
+}}
+
+QTabBar::tab {{
+    background-color: #E7ECF8;
+    color: #536887;
+    border: none;
+    border-top-left-radius: 10px;
+    border-top-right-radius: 10px;
+    padding: 11px 18px;
+    margin-right: 4px;
+    font-weight: 600;
+}}
+
+QTabBar::tab:selected {{
+    background-color: #FFFFFF;
+    color: #12307D;
+    border-bottom: 3px solid #1E8BFF;
+}}
+
+QTabBar::tab:hover:!selected {{
+    background-color: #F1F5FB;
+}}
+
+QScrollArea {{
+    background-color: transparent;
+    border: none;
+}}
 
 QScrollBar:vertical {{
     background-color: {theme.colors.OFF_WHITE};
@@ -299,36 +370,6 @@ QScrollBar::add-line, QScrollBar::sub-line {{
     background: none;
 }}
 
-/* ===== PROGRESS BAR ===== */
-
-QProgressBar {{
-    border: 1px solid {theme.colors.LIGHT_GRAY};
-    border-radius: {theme.components.INPUT_RADIUS}px;
-    background-color: {theme.colors.OFF_WHITE};
-    text-align: center;
-    color: {theme.colors.TEXT_PRIMARY};
-    min-height: 24px;
-}}
-
-QProgressBar::chunk {{
-    background-color: {theme.colors.TEAL};
-    border-radius: {theme.components.INPUT_RADIUS}px;
-}}
-
-/* ===== DIALOGS ===== */
-
-QDialog {{
-    background-color: {theme.colors.WHITE};
-    color: {theme.colors.TEXT_PRIMARY};
-}}
-
-QFileDialog {{
-    background-color: {theme.colors.WHITE};
-    alternate-background-color: {theme.colors.OFF_WHITE};
-}}
-
-/* ===== MENU BAR ===== */
-
 QMenuBar {{
     background-color: {theme.colors.SLATE};
     color: {theme.colors.WHITE};
@@ -338,8 +379,6 @@ QMenuBar {{
 QMenuBar::item:selected {{
     background-color: {theme.colors.TEAL};
 }}
-
-/* ===== MENUS ===== */
 
 QMenu {{
     background-color: {theme.colors.WHITE};
@@ -363,93 +402,279 @@ QMenu::separator {{
     margin: {theme.spacing.XS}px 0px;
 }}
 
-/* ===== TABS ===== */
+/* =====================================================================
+   4. TABLES  (light look; tables with their own object-name rules,
+      such as #historyTable, override these because they are more specific)
+   ===================================================================== */
 
-QTabBar::tab {{
-    background-color: {theme.colors.OFF_WHITE};
-    color: {theme.colors.TEXT_PRIMARY};
-    padding: {theme.spacing.SM}px {theme.spacing.MD}px;
-    border: 1px solid {theme.colors.LIGHT_GRAY};
-    border-bottom: none;
-    border-top-left-radius: {theme.components.CARD_RADIUS}px;
-    border-top-right-radius: {theme.components.CARD_RADIUS}px;
-    margin-right: {theme.spacing.XS}px;
+QTableWidget {{
+    background-color: #FFFFFF;
+    alternate-background-color: #F8FAFE;
+    border: 1px solid #E1E8F5;
+    border-radius: 14px;
+    gridline-color: transparent;
+    selection-background-color: #DCE9FF;
+    selection-color: #0B1534;
 }}
 
-QTabBar::tab:selected {{
-    background-color: {theme.colors.WHITE};
-    border-bottom: 2px solid {theme.colors.TEAL};
+QTableWidget::item {{
+    padding: 0px 12px;
+    border-bottom: 1px solid #EDF1F8;
 }}
 
-QTabBar::tab:hover {{
-    background-color: {theme.colors.WHITE};
+QTableWidget::item:selected {{
+    background-color: #DCE9FF;
+    color: #0B1534;
 }}
 
-QTabWidget::pane {{
-    border: 1px solid {theme.colors.LIGHT_GRAY};
-    border-top: none;
+QHeaderView::section {{
+    background-color: #F1F5FB;
+    color: #43557A;
+    border: none;
+    border-bottom: 1px solid #DCE4F3;
+    padding: 0px 15px;
+    min-height: 42px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.5px;
 }}
 
-/* ===== SPIN BOX ===== */
+/* =====================================================================
+   5. BUTTONS
+   ===================================================================== */
 
-QSpinBox, QDoubleSpinBox {{
-    background-color: {theme.colors.WHITE};
-    color: {theme.colors.TEXT_PRIMARY};
-    border: 1px solid {theme.colors.LIGHT_GRAY};
-    border-radius: {theme.components.INPUT_RADIUS}px;
-    padding: {theme.components.INPUT_PADDING_V}px {theme.components.INPUT_PADDING_H}px;
-}}
-
-QSpinBox::up-button, QDoubleSpinBox::up-button {{
-    background-color: {theme.colors.OFF_WHITE};
-    border: 1px solid {theme.colors.LIGHT_GRAY};
-    width: 20px;
-}}
-
-QSpinBox::down-button, QDoubleSpinBox::down-button {{
-    background-color: {theme.colors.OFF_WHITE};
-    border: 1px solid {theme.colors.LIGHT_GRAY};
-    width: 20px;
-}}
-
-/* ===== STATUS BAR ===== */
-
-QStatusBar {{
-    background-color: {theme.colors.SLATE};
-    color: {theme.colors.WHITE};
-    border-top: 1px solid {theme.colors.NAVY_DEEP};
-    padding: {theme.spacing.XS}px {theme.spacing.SM}px;
-}}
-
-/* ===== SPLITTER ===== */
-
-QSplitter::handle {{
-    background-color: {theme.colors.LIGHT_GRAY};
-}}
-
-QSplitter::handle:hover {{
+QPushButton {{
     background-color: {theme.colors.TEAL};
+    color: {theme.colors.WHITE};
+    border: none;
+    border-radius: 12px;
+    padding: 0px 18px;
+    min-height: 42px;
+    font-weight: {theme.typography.WEIGHT_SEMIBOLD};
 }}
 
-/* ===== CUSTOM CLASSES ===== */
+QPushButton:hover {{
+    background-color: {theme.colors.TEAL_LIGHT};
+}}
+
+QPushButton:pressed {{
+    background-color: {theme.colors.TEAL_DARK};
+}}
+
+QPushButton:disabled {{
+    background-color: {theme.colors.LIGHT_GRAY};
+    color: {theme.colors.TEXT_DISABLED};
+}}
+
+QPushButton#secondary {{
+    background-color: #122C73;
+    color: #FFFFFF;
+}}
+
+QPushButton#secondary:hover {{
+    background-color: #1E8BFF;
+}}
+
+QPushButton#danger {{
+    background-color: {theme.colors.ERROR};
+}}
+
+QPushButton#danger:hover {{
+    background-color: #DC2626;
+}}
+
+QPushButton#ghost {{
+    background-color: transparent;
+    color: {theme.colors.TEAL};
+    border: 1px solid {theme.colors.TEAL};
+}}
+
+QPushButton#ghost:hover {{
+    background-color: rgba(0, 168, 168, 0.1);
+}}
+
+QPushButton#navyButton {{
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #12307D, stop:1 #081C55);
+    color: #FFFFFF;
+    border: none;
+    border-radius: 14px;
+    padding: 0px 22px;
+    min-height: 0px;
+    font-size: 15px;
+    font-weight: 600;
+}}
+
+QPushButton#navyButton:hover {{
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #1A3E99, stop:1 #0C2670);
+}}
+
+QPushButton#navyButton:pressed {{
+    background-color: #061440;
+}}
+
+QPushButton#navyButton:disabled {{
+    background-color: #9AA7C7;
+    color: #E8ECF7;
+}}
+
+QPushButton#greenButton {{
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #17D1A6, stop:1 #0BA783);
+    color: #FFFFFF;
+    border: none;
+    border-radius: 14px;
+    padding: 0px 22px;
+    min-height: 0px;
+    font-size: 15px;
+    font-weight: 600;
+}}
+
+QPushButton#greenButton:hover {{
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #2BE0B6, stop:1 #10B993);
+}}
+
+QPushButton#greenButton:pressed {{
+    background-color: #08906F;
+}}
+
+/* Compact buttons used inside table rows */
+
+QPushButton#rowBtn, QPushButton#rowBtnDanger {{
+    min-height: 36px;
+    border-radius: 10px;
+    padding: 0px 14px;
+    font-size: 13px;
+    font-weight: 600;
+}}
+
+QPushButton#rowBtn {{
+    background-color: #FFFFFF;
+    color: #1F2A44;
+    border: 1px solid #CBD6EA;
+}}
+
+QPushButton#rowBtn:hover {{
+    background-color: #F1F5FB;
+    border: 1px solid #9FB3D9;
+}}
+
+QPushButton#rowBtnDanger {{
+    background-color: #FFF1F2;
+    color: #BE123C;
+    border: 1px solid #FECDD3;
+}}
+
+QPushButton#rowBtnDanger:hover {{
+    background-color: #FFE4E6;
+}}
+
+/* =====================================================================
+   6. APP SHELL: SIDEBAR, NAVIGATION, TOP BAR
+   ===================================================================== */
 
 #mainContent {{
-    background-color: {theme.colors.WHITE};
+    background-color: #EEF2FF;
 }}
 
 #sidebar {{
-    background-color: {theme.colors.NAVY_DEEP};
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #030D2E, stop:0.55 #051A5C, stop:1 #0A3AB0);
 }}
 
 #topBar {{
-    background-color: {theme.colors.SLATE};
-    border-bottom: 1px solid {theme.colors.NAVY_DEEP};
+    background-color: transparent;
+    border: none;
 }}
+
+QPushButton#navButton {{
+    background-color: transparent;
+    color: #E6ECFF;
+    border: none;
+    border-radius: 14px;
+    text-align: left;
+    padding: 0px 16px;
+    min-height: 50px;
+    font-size: 16px;
+    font-weight: 500;
+}}
+
+QPushButton#navButton:hover {{
+    background-color: rgba(255, 255, 255, 0.09);
+}}
+
+QPushButton#navButton[sub="true"] {{
+    padding-left: 40px;
+    min-height: 42px;
+    font-size: 14px;
+}}
+
+QPushButton#navButton[active="true"],
+QPushButton#navButton[active="true"]:hover {{
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 #1E8BFF, stop:1 #0A66F2);
+    color: #FFFFFF;
+    font-weight: 600;
+}}
+
+/* =====================================================================
+   7. SHARED PAGE COMPONENTS
+   ===================================================================== */
 
 #card {{
     background-color: {theme.colors.WHITE};
     border: 1px solid {theme.colors.LIGHT_GRAY};
     border-radius: {theme.components.CARD_RADIUS}px;
+}}
+
+QFrame#statCard {{
+    background-color: #FFFFFF;
+    border: 1px solid #E1E8F5;
+    border-radius: 18px;
+}}
+
+QLabel#statCaption {{
+    font-size: 12px;
+    font-weight: 700;
+    color: #6B7A99;
+    letter-spacing: 0.6px;
+}}
+
+QLabel#statValue {{
+    font-size: 24px;
+    font-weight: 800;
+    color: #0B1534;
+}}
+
+QLabel#statDetail {{
+    font-size: 13px;
+    color: #6B7A99;
+}}
+
+QLabel#panelTitle {{
+    font-size: 16px;
+    font-weight: 700;
+    color: #0B1534;
+}}
+
+QLabel#pageInfo {{
+    font-size: 14px;
+    font-weight: 600;
+    color: #43557A;
+}}
+
+QLabel#emptyState {{
+    font-size: 14px;
+    color: #6B7A99;
+    padding: 18px;
+}}
+
+QLineEdit#searchInput {{
+    min-height: 44px;
+    font-size: 15px;
+    color: #0B1534;
 }}
 
 #successBadge {{
@@ -481,7 +706,7 @@ QSplitter::handle:hover {{
 def get_dark_stylesheet() -> str:
     """
     Get alternative dark stylesheet (for future use).
-    
+
     Returns:
         QSS stylesheet string
     """

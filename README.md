@@ -291,6 +291,15 @@ Get-Content logs/jafash_store.log -Tail 50
 pytest tests/ -v
 ```
 
+Before publishing a desktop release, verify the deployed Render sync service
+with the Phase 8 smoke check. Set `CLOUD_API_KEY` only in the current shell;
+the command never prints it:
+
+```powershell
+$env:CLOUD_API_KEY = "your-sync-key"
+python tools/phase8_smoke_check.py https://fastapi-ytjg.onrender.com
+```
+
 ### Creating New Features
 
 **Example: Add new user page**
