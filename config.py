@@ -6,6 +6,7 @@ Provides typed configuration objects using Pydantic.
 """
 
 import os
+import sys
 from pathlib import Path
 from typing import Optional
 from uuid import uuid4
@@ -19,8 +20,8 @@ class Settings(BaseSettings):
 
     # ===== DATABASE =====
     database_url: str = Field(
-        default="postgresql://localhost/jafash_store",
-        description="PostgreSQL database URL (production) or SQLite for dev"
+        default="sqlite:///./jafash_store.db",
+        description="Local SQLite database by default; PostgreSQL may be configured explicitly"
     )
     environment: str = Field(
         default="production",
@@ -88,6 +89,17 @@ class Settings(BaseSettings):
 
     def get_base_dir(self) -> Path:
         """Get base project directory."""
+        # A PyInstaller one-file build runs extracted Python modules from a
+        # temporary directory. Persist databases, logs, and backups outside
+        # that directory so installed users keep their data between launches.
+        if getattr(sys, "frozen", False):
+            if os.name == "nt":
+                root = Path(os.getenv("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+            else:
+                root = Path(os.getenv("XDG_STATE_HOME") or (Path.home() / ".local" / "state"))
+            app_dir = root / "ShakfazStore"
+            app_dir.mkdir(parents=True, exist_ok=True)
+            return app_dir
         return Path(__file__).parent
 
     def get_app_dir(self) -> Path:

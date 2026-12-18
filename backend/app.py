@@ -253,9 +253,70 @@ _SYNC_TABLES = {
 }
 
 
+def _lookup_master_id(session: Session, table: str, column: str, value: Any) -> Optional[str]:
+    """Resolve a master row by a stable natural key."""
+    if not value:
+        return None
+    allowed = {
+        "categories": {"name"},
+        "units": {"name", "code"},
+        "suppliers": {"name"},
+        "user": {"username", "email"},
+    }
+    if table not in allowed or column not in allowed[table]:
+        return None
+    quoted_table = '"user"' if table == "user" else f'public."{table}"'
+    row = session.execute(
+        text(f'SELECT id FROM {quoted_table} WHERE "{column}" = :value LIMIT 1'),
+        {"value": value},
+    ).first()
+    return str(row[0]) if row else None
+
+
 def _apply_generic_record(session: Session, request: PushRequest) -> None:
     table, allowed = _SYNC_TABLES[request.entity_type]
-    values = {key: value for key, value in (request.payload or {}).items() if key in allowed and value is not None}
+    payload = dict(request.payload or {})
+
+    # Seeded reference data can have different UUIDs on different offline
+    # installations. Treat an existing category/unit with the same natural
+    # key as the canonical cloud row instead of raising a unique-key error.
+    if request.entity_type == "unit":
+        if _lookup_master_id(session, "units", "name", payload.get("name")) or _lookup_master_id(session, "units", "code", payload.get("code")):
+            return
+    if request.entity_type == "category" and _lookup_master_id(session, "categories", "name", payload.get("name")):
+        return
+
+    if request.entity_type == "product":
+        payload["base_unit_id"] = (
+            _lookup_master_id(session, "units", "code", payload.get("_base_unit_code"))
+            or _lookup_master_id(session, "units", "name", payload.get("_base_unit_code"))
+            or payload.get("base_unit_id")
+        )
+        payload["category_id"] = (
+            _lookup_master_id(session, "categories", "name", payload.get("_category_name"))
+            or payload.get("category_id")
+        )
+        payload["supplier_id"] = (
+            _lookup_master_id(session, "suppliers", "name", payload.get("_supplier_name"))
+            or payload.get("supplier_id")
+        )
+
+    if request.entity_type == "product_unit":
+        payload["unit_id"] = (
+            _lookup_master_id(session, "units", "code", payload.get("_unit_code"))
+            or _lookup_master_id(session, "units", "name", payload.get("_unit_code"))
+            or payload.get("unit_id")
+        )
+
+    # User identities are installation-specific. Do not reject a valid
+    # product/master row merely because its audit-user UUID is not present in
+    # the cloud database.
+    if request.entity_type in {"product", "supplier", "customer", "opening_stock", "stock_movement", "stock_adjustment"}:
+        for field in ("created_by", "updated_by", "approved_by"):
+            if payload.get(field) and not _remote_row_exists(session, "user", payload[field]):
+                payload.pop(field, None)
+
+    values = {key: value for key, value in payload.items() if key in allowed and value is not None}
     values["id"] = request.entity_id
     if not values:
         return

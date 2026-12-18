@@ -53,7 +53,10 @@ def initialize_app():
             seed_units(session)
             session.commit()
 
-            if settings.enable_sample_data and session.query(User).count() == 0:
+            # A fresh installation must have an initial owner account so the
+            # user can log in and configure the application. Existing
+            # installations are never reseeded.
+            if session.query(User).count() == 0:
                 seed_initial_data(session, include_test_data=True)
         finally:
             session.close()
@@ -94,7 +97,7 @@ def main():
             
             # Create main window
             main_window = MainWindow()
-            main_window.show()
+            main_window.showMaximized()
             login_window.hide()
             
             # Connect logout signal to show login again

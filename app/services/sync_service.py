@@ -1,6 +1,7 @@
 """Offline-first synchronization outbox and HTTP transport for Phase 7."""
 
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Any, Dict, Optional, Protocol
 from uuid import UUID, uuid4
 
@@ -10,6 +11,9 @@ from sqlalchemy.orm import Session
 from config import settings
 from app.core.exceptions import ConflictError, SyncAuthError, SyncError
 from app.database.models.sync import SyncCheckpoint, SyncConflict, SyncOperation
+from app.core.logger import get_logger
+
+logger = get_logger(__name__)
 
 
 class SyncTransport(Protocol):
@@ -123,6 +127,14 @@ class SyncService:
             SyncOperation.status.in_(("pending", "failed")),
         ).count()
 
+    def entity_has_remote_record(self, entity_type: str, entity_id: UUID | str) -> bool:
+        """Return whether an entity has crossed the local/cloud sync boundary."""
+        return self.session.query(SyncOperation.id).filter(
+            SyncOperation.entity_type == entity_type,
+            SyncOperation.entity_id == str(entity_id),
+            SyncOperation.status.in_(("sent", "acknowledged", "received")),
+        ).first() is not None
+
     def reconcile_local_outbox(self) -> int:
         """Queue local master data created before outbox hooks were installed.
 
@@ -156,6 +168,18 @@ class SyncService:
                 query = query.filter(model.is_active.is_(True))
             for record in query.all():
                 snapshot = record.to_dict()
+                # Independently installed clients can have different UUIDs
+                # for seeded reference rows. Include natural keys so the
+                # cloud projection can resolve those foreign keys safely.
+                if entity_type == "product":
+                    if record.base_unit:
+                        snapshot["_base_unit_code"] = record.base_unit.code
+                    if record.category:
+                        snapshot["_category_name"] = record.category.name
+                    if record.supplier:
+                        snapshot["_supplier_name"] = record.supplier.name
+                elif entity_type == "product_unit" and record.unit:
+                    snapshot["_unit_code"] = record.unit.code
                 # A stable revision key gives an updated local row a new
                 # operation while avoiding a new operation on every click.
                 revision = (
@@ -166,6 +190,16 @@ class SyncService:
                     or str(record.id)
                 )
                 key = f"reconcile:{entity_type}:{record.id}:{revision}"
+                existing = self.session.query(SyncOperation).filter(
+                    SyncOperation.entity_type == entity_type,
+                    SyncOperation.entity_id == str(record.id),
+                    SyncOperation.operation == "upsert",
+                    SyncOperation.status.in_(("pending", "failed")),
+                ).order_by(SyncOperation.queued_at.asc()).first()
+                if existing:
+                    if entity_type in {"product", "product_unit"}:
+                        existing.payload = snapshot
+                    continue
                 if self.session.query(SyncOperation.id).filter(
                     SyncOperation.operation_key == key
                 ).first():
@@ -194,7 +228,22 @@ class SyncService:
         operations = self.session.query(SyncOperation).filter(
             SyncOperation.status.in_(("pending", "failed")),
             (SyncOperation.next_attempt_at.is_(None) | (SyncOperation.next_attempt_at <= now)),
-        ).order_by(SyncOperation.queued_at.asc()).limit(limit).all()
+        ).all()
+        dependency_order = {
+            "category": 10,
+            "unit": 10,
+            "supplier": 10,
+            "customer": 10,
+            "product": 20,
+            "product_unit": 30,
+            "product_price": 40,
+            "opening_stock": 50,
+            "stock_movement": 60,
+        }
+        operations = sorted(
+            operations,
+            key=lambda item: (dependency_order.get(item.entity_type, 100), item.queued_at),
+        )[:limit]
         sent = failed = conflicts = 0
         errors = []
         for item in operations:
@@ -262,6 +311,108 @@ class SyncService:
             operation.next_attempt_at = None
         self.session.commit()
 
+    def _materialize_sales_order(self, event: Dict[str, Any]) -> None:
+        """Project a pulled sales event into the local read database.
+
+        The cloud stream is an append-only transport, while the desktop UI
+        reads the normal SQLAlchemy tables.  Persisting the event alone is
+        therefore insufficient for an administrator on another device: the
+        order must also be upserted locally before Sales History/Orders can
+        display it.
+        """
+        from app.database.models.sales import (
+            Invoice, InvoiceStatus, Payment, PaymentMethod, PaymentStatus,
+            SalesOrder, SalesOrderItem, SalesOrderStatus,
+        )
+
+        payload = event.get("payload") or {}
+        order_id = UUID(str(event["entity_id"]))
+        created_by = UUID(str(payload["created_by"])) if payload.get("created_by") else None
+        if created_by is None:
+            raise ValueError("sales_order event has no created_by")
+
+        def parse_datetime(value: Any) -> Optional[datetime]:
+            if not value:
+                return None
+            return datetime.fromisoformat(str(value).replace("Z", "+00:00")).replace(tzinfo=None)
+
+        def parse_decimal(value: Any, default: str = "0") -> Decimal:
+            return Decimal(str(value if value is not None else default))
+
+        order = self.session.query(SalesOrder).filter(SalesOrder.id == order_id).first()
+        if order is None:
+            order = SalesOrder(id=order_id, created_by=created_by)
+            self.session.add(order)
+
+        order.order_number = payload.get("order_number") or str(order_id)
+        order.order_date = parse_datetime(payload.get("order_date")) or datetime.utcnow()
+        order.customer_id = UUID(str(payload["customer_id"])) if payload.get("customer_id") else None
+        order.subtotal = parse_decimal(payload.get("subtotal"))
+        order.discount_amount = parse_decimal(payload.get("discount_amount"))
+        order.tax_amount = parse_decimal(payload.get("tax_amount"))
+        order.total_amount = parse_decimal(payload.get("total_amount"))
+        order.amount_paid = parse_decimal(payload.get("amount_paid"))
+        order.change_amount = parse_decimal(payload.get("change_amount"))
+        order.created_by = created_by
+        order.completed_at = parse_datetime(payload.get("completed_at"))
+        order.status = SalesOrderStatus(payload.get("status", SalesOrderStatus.COMPLETED.value))
+        payment_method = payload.get("payment_method")
+        order.payment_method = PaymentMethod(payment_method) if payment_method else None
+        self.session.flush()
+
+        # Rebuild children from the authoritative event snapshot. This is
+        # idempotent and also handles a later correction to an order payload.
+        self.session.query(SalesOrderItem).filter(
+            SalesOrderItem.sales_order_id == order_id
+        ).delete(synchronize_session=False)
+        self.session.query(Payment).filter(
+            Payment.sales_order_id == order_id
+        ).delete(synchronize_session=False)
+        self.session.query(Invoice).filter(
+            Invoice.sales_order_id == order_id
+        ).delete(synchronize_session=False)
+
+        for item_data in payload.get("items", []):
+            self.session.add(SalesOrderItem(
+                id=UUID(str(item_data["id"])),
+                sales_order_id=order_id,
+                product_id=UUID(str(item_data["product_id"])),
+                product_unit_id=UUID(str(item_data["product_unit_id"])) if item_data.get("product_unit_id") else None,
+                unit_id=UUID(str(item_data["unit_id"])),
+                quantity=parse_decimal(item_data.get("quantity")),
+                base_quantity=parse_decimal(item_data.get("base_quantity")),
+                unit_price=parse_decimal(item_data.get("unit_price")),
+                unit_cost=parse_decimal(item_data["unit_cost"]) if item_data.get("unit_cost") is not None else None,
+                discount_percent=parse_decimal(item_data.get("discount_percent")),
+                discount_amount=parse_decimal(item_data.get("discount_amount")),
+                item_total=parse_decimal(item_data.get("item_total")),
+            ))
+
+        for payment_data in payload.get("payments", []):
+            self.session.add(Payment(
+                id=UUID(str(payment_data["id"])),
+                sales_order_id=order_id,
+                payment_method=PaymentMethod(payment_data["payment_method"]),
+                amount=parse_decimal(payment_data.get("amount")),
+                reference_number=payment_data.get("reference_number"),
+                status=PaymentStatus(payment_data.get("status", PaymentStatus.COMPLETED.value)),
+                processed_at=parse_datetime(payment_data.get("processed_at")),
+                created_by=created_by,
+            ))
+
+        invoice_data = payload.get("invoice")
+        if invoice_data:
+            self.session.add(Invoice(
+                invoice_number=invoice_data.get("invoice_number") or f"INV-{order.order_number}",
+                sales_order_id=order_id,
+                customer_name=invoice_data.get("customer_name") or "Walk-in customer",
+                customer_email=invoice_data.get("customer_email"),
+                customer_phone=invoice_data.get("customer_phone"),
+                status=InvoiceStatus(invoice_data.get("status", InvoiceStatus.ISSUED.value)),
+                created_by=created_by,
+            ))
+        self.session.flush()
+
     def pull_changes(self, stream: str = "default", limit: int = 100) -> Dict[str, int | str]:
         """Pull remote events after the durable cursor and retain them locally."""
         if self.transport is None:
@@ -282,6 +433,15 @@ class SyncService:
                     existing.acknowledged_at = datetime.utcnow()
                 duplicates += 1
                 continue
+            if event.get("entity_type") == "sales_order" and event.get("operation") in {"upsert", "create"}:
+                try:
+                    with self.session.begin_nested():
+                        self._materialize_sales_order(event)
+                except Exception as error:
+                    # Keep the event for audit/retry visibility. A malformed
+                    # event must not prevent the cursor from advancing, but
+                    # log the exact reason for diagnosis.
+                    logger.warning("Could not materialize pulled sales order %s: %s", event.get("entity_id"), error)
             self.session.add(SyncOperation(
                 operation_key=key,
                 entity_type=event.get("entity_type", "unknown"),
